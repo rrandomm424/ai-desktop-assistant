@@ -1063,7 +1063,7 @@ class AIAssistantApp:
 
         dialog = tk.Toplevel(self.root)
         dialog.title(f"技能管理: {skill_name}")
-        dialog.geometry("500x400")
+        dialog.geometry("500x450")
         dialog.transient(self.root)
         dialog.grab_set()
 
@@ -1073,12 +1073,10 @@ class AIAssistantApp:
         ttk.Label(info_frame, text=f"名称: {skill_name}", font=("微软雅黑", 11, "bold")).pack(anchor=tk.W, pady=5)
         ttk.Label(info_frame, text=f"状态: {'✅ 已启用' if is_enabled else '❌ 已禁用'}", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=5)
 
-        if skill_description:
-            ttk.Label(info_frame, text="描述:", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=(10, 5))
-            desc_text = scrolledtext.ScrolledText(info_frame, font=("微软雅黑", 10), width=50, height=5)
-            desc_text.insert(tk.END, skill_description)
-            desc_text.configure(state=tk.DISABLED)
-            desc_text.pack(anchor=tk.W)
+        ttk.Label(info_frame, text="描述 (可编辑):", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=(10, 5))
+        desc_text = scrolledtext.ScrolledText(info_frame, font=("微软雅黑", 10), width=50, height=5)
+        desc_text.insert(tk.END, skill_description)
+        desc_text.pack(anchor=tk.W, fill=tk.X, expand=True)
 
         if skill_data:
             usage_count = skill_data.get("usage_count", 0)
@@ -1086,6 +1084,24 @@ class AIAssistantApp:
 
         button_frame = ttk.Frame(dialog)
         button_frame.pack(fill=tk.X, padx=20, pady=(0, 20))
+
+        def save_description():
+            new_description = desc_text.get("1.0", tk.END).strip()
+            
+            skills = self.storage.get_all_skills()
+            for s in skills:
+                if s.get("id") == skill_id:
+                    s["description"] = new_description
+                    s["updated_at"] = datetime.now().isoformat()
+                    self.storage._write_json("skills.json", skills)
+                    break
+            
+            if skill:
+                skill.description = new_description
+            
+            self._refresh_skills_list()
+            messagebox.showinfo("成功", "技能描述已保存")
+            self.status_bar.config(text=f"技能描述已更新: {skill_name}")
 
         def toggle_skill():
             new_status = self.skill_manager.toggle_skill(skill_id)
@@ -1108,6 +1124,8 @@ class AIAssistantApp:
                 dialog.destroy()
                 self.status_bar.config(text=f"使用次数已重置: {skill_name}")
 
+        ttk.Button(button_frame, text="💾 保存描述", command=save_description).pack(side=tk.LEFT, padx=5)
+        
         if skill:
             status_btn_text = "❌ 禁用技能" if is_enabled else "✅ 启用技能"
             ttk.Button(button_frame, text=status_btn_text, command=toggle_skill).pack(side=tk.LEFT, padx=5)

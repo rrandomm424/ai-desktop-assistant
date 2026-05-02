@@ -1,4 +1,5 @@
 import os
+import json
 import importlib.util
 import re
 from typing import Dict, List, Optional, Any, Callable
@@ -60,6 +61,28 @@ class SkillResult:
         }
 
 
+VIDEO_FETCH_PROMPT = """你是一个视频信息分析助手。用户提供了视频链接，请分析并提取视频的关键信息。
+
+视频链接: {url}
+视频平台: {platform}
+
+请以JSON格式返回以下信息：
+{{
+    "title": "视频标题",
+    "description": "视频简介或描述",
+    "author": "作者/UP主名称（如可识别）",
+    "estimated_duration": "预估时长（如可识别）",
+    "category": "视频分类/主题"
+}}
+
+注意：
+1. 从URL和平台信息推断视频标题和内容
+2. 对于B站视频，BV号或av号可以帮助识别
+3. 对于YouTube视频，视频ID可以帮助识别
+4. 如果无法确定具体信息，请给出合理的默认值
+5. 确保返回的是有效的JSON格式"""
+
+
 class VideoLinkSkill(BaseSkill):
     def __init__(self, skill_id: str, name: str, description: str):
         super().__init__(skill_id, name, description)
@@ -94,6 +117,59 @@ class VideoLinkSkill(BaseSkill):
             result.append(url)
         return result
 
+    def _get_video_info_from_ai(self, url: str, platform: str, ai_client, config: Dict[str, Any]) -> Dict[str, Any]:
+        if ai_client is None or not ai_client.is_available():
+            return self._get_default_video_info(url, platform)
+
+        try:
+            prompt = VIDEO_FETCH_PROMPT.format(url=url, platform=platform)
+            
+            api_config = config.get("ai_api", {})
+            model = api_config.get("model", "gpt-3.5-turbo")
+            
+            messages = [
+                {"role": "system", "content": "你是一个专业的视频信息分析助手。请根据用户提供的视频链接和平台信息，分析并提取视频的关键信息。以JSON格式返回结果。"},
+                {"role": "user", "content": prompt}
+            ]
+            
+            response = ai_client.client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=0.3,
+                max_tokens=500
+            )
+            
+            assistant_response = response.choices[0].message.content
+            
+            json_match = re.search(r'\{[\s\S]*\}', assistant_response)
+            if json_match:
+                try:
+                    parsed = json.loads(json_match.group())
+                    return {
+                        "title": parsed.get("title", f"{platform}视频"),
+                        "description": parsed.get("description", f"来自{platform}的视频: {url}"),
+                        "author": parsed.get("author", ""),
+                        "category": parsed.get("category", "视频")
+                    }
+                except json.JSONDecodeError:
+                    pass
+            
+            return self._get_default_video_info(url, platform)
+            
+        except Exception as e:
+            print(f"[VideoLinkSkill] AI获取视频信息失败: {e}")
+            return self._get_default_video_info(url, platform)
+
+    def _get_default_video_info(self, url: str, platform: str) -> Dict[str, Any]:
+        video_info = self.video_fetcher.fetch_video_info(url)
+        
+        return {
+            "title": video_info.title if video_info else f"{platform}视频",
+            "description": video_info.description if video_info else f"来自{platform}的视频链接: {url}",
+            "author": video_info.author if video_info else "",
+            "category": "视频"
+        }
+
     def execute(self, message: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
         context = context or {}
         urls = self._extract_urls(message)
@@ -106,6 +182,8 @@ class VideoLinkSkill(BaseSkill):
 
         saved_videos = []
         storage = context.get("storage")
+        ai_client = context.get("ai_client")
+        config = context.get("config", {})
         
         for url in urls:
             platform, video_id = detect_video_platform(url)
@@ -113,10 +191,18 @@ class VideoLinkSkill(BaseSkill):
             if platform == "未知":
                 continue
             
-            video_info = self.video_fetcher.fetch_video_info(url)
+            video_data = self._get_video_info_from_ai(url, platform, ai_client, config)
             
-            title = video_info.title if video_info else f"{platform}视频"
-            description = video_info.description if video_info else f"来自{platform}的视频链接: {url}"
+            title = video_data.get("title", f"{platform}视频")
+            description = video_data.get("description", f"来自{platform}的视频链接: {url}")
+            author = video_data.get("author", "")
+            category = video_data.get("category", "视频")
+            
+            tags = ["视频", "稍后观看", platform]
+            if category:
+                tags.append(category)
+            if author:
+                tags.append(author)
             
             if storage:
                 video_item = VideoItem(
@@ -127,7 +213,7 @@ class VideoLinkSkill(BaseSkill):
                     created_at="",
                     updated_at="",
                     status=ItemStatus.PENDING.value,
-                    tags=["视频", "稍后观看", platform],
+                    tags=tags,
                     priority=3,
                     url=url,
                     platform=platform,
@@ -141,7 +227,9 @@ class VideoLinkSkill(BaseSkill):
                 "url": url,
                 "platform": platform,
                 "video_id": video_id,
-                "description": description
+                "description": description,
+                "author": author,
+                "category": category
             })
 
         if not saved_videos:
@@ -150,7 +238,11 @@ class VideoLinkSkill(BaseSkill):
                 "data": {"success": False}
             }
 
-        videos_list = "\n".join([f"- {v['platform']}: {v['title']}" for v in saved_videos])
+        videos_list = "\n".join([
+            f"- {v['platform']}: {v['title']}" + 
+            (f" (作者: {v['author']})" if v.get('author') else "")
+            for v in saved_videos
+        ])
         
         return {
             "message": f"已成功将以下视频添加到稍后观看列表：\n\n{videos_list}\n\n你可以在「🎬 稍后观看」页面查看和管理这些视频。",
