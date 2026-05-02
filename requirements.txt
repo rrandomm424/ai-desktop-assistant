@@ -5,3 +5,4 @@ pillow==10.2.0
 pystray==0.19.4
 schedule==1.2.0
 python-dateutil==2.8.2
+pynput==1.7.6
