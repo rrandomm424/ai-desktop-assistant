@@ -1,0 +1,897 @@
+import json
+import os
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import ttk, messagebox, scrolledtext
+from datetime import datetime
+from typing import Dict, Any, Optional
+
+try:
+    import customtkinter as ctk
+except ImportError:
+    ctk = None
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from modules import (
+    StorageManager,
+    AIClient,
+    ReminderManager,
+    InteractiveAssistant,
+    ItemType,
+    ItemStatus,
+    ScheduleItem,
+    InspirationItem,
+    VideoItem,
+    TaskItem
+)
+
+
+class AIAssistantApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("AI桌面助手")
+        self.root.geometry("900x700")
+        self.root.minsize(800, 600)
+
+        self.config = self._load_config()
+        self.storage = StorageManager(self.config.get("storage", {}).get("data_dir", "./data"))
+        self.ai_client = AIClient(self.config, self.storage)
+        self.reminder_manager = ReminderManager(self.config, self.storage)
+        self.interactive_assistant = InteractiveAssistant(self.config, self.storage, self.ai_client)
+
+        self.reminder_manager.add_callback(self._on_reminder)
+        self.reminder_manager.start()
+
+        self._setup_ui()
+        self._start_initiative_check()
+
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _load_config(self) -> Dict[str, Any]:
+        config_path = os.path.join(os.path.dirname(__file__), "config", "config.json")
+        if os.path.exists(config_path):
+            with open(config_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        return {}
+
+    def _setup_ui(self):
+        if ctk:
+            ctk.set_appearance_mode("system")
+            ctk.set_default_color_theme("blue")
+
+        self.main_frame = ttk.Frame(self.root, padding="10")
+        self.main_frame.pack(fill=tk.BOTH, expand=True)
+
+        self.notebook = ttk.Notebook(self.main_frame)
+        self.notebook.pack(fill=tk.BOTH, expand=True)
+
+        self._create_chat_tab()
+        self._create_schedule_tab()
+        self._create_tasks_tab()
+        self._create_inspirations_tab()
+        self._create_videos_tab()
+        self._create_settings_tab()
+
+        self.status_bar = ttk.Label(
+            self.root,
+            text="AI助手已就绪 | 数据已保存到本地",
+            relief=tk.SUNKEN,
+            anchor=tk.W
+        )
+        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+
+    def _create_chat_tab(self):
+        chat_frame = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(chat_frame, text="💬 对话助手")
+
+        chat_frame.columnconfigure(0, weight=1)
+        chat_frame.rowconfigure(0, weight=1)
+
+        self.chat_history = scrolledtext.ScrolledText(
+            chat_frame,
+            wrap=tk.WORD,
+            font=("微软雅黑", 10),
+            state=tk.DISABLED
+        )
+        self.chat_history.grid(row=0, column=0, columnspan=2, sticky="nsew", pady=(0, 10))
+
+        self.chat_history.tag_configure("user", foreground="#1e88e5", font=("微软雅黑", 10, "bold"))
+        self.chat_history.tag_configure("assistant", foreground="#43a047", font=("微软雅黑", 10, "bold"))
+        self.chat_history.tag_configure("system", foreground="#f57c00", font=("微软雅黑", 10, "italic"))
+        self.chat_history.tag_configure("timestamp", foreground="#9e9e9e", font=("微软雅黑", 8))
+
+        input_frame = ttk.Frame(chat_frame)
+        input_frame.grid(row=1, column=0, sticky="ew", padx=(0, 5))
+
+        self.chat_input = ttk.Entry(input_frame, font=("微软雅黑", 11))
+        self.chat_input.pack(fill=tk.X, expand=True)
+        self.chat_input.bind("<Return>", lambda e: self._send_message())
+
+        send_button = ttk.Button(
+            chat_frame,
+            text="发送",
+            command=self._send_message,
+            width=10
+        )
+        send_button.grid(row=1, column=1)
+
+        self._append_message("系统", "你好！我是你的AI桌面助手。\n你可以告诉我你的日程安排、想法灵感、想看的视频或者待办任务，我会帮你记录并在合适的时候提醒你。\n\n试试说：\n- \"明天下午3点有个会议\"\n- \"我有一个想法...\"\n- \"这个视频稍后看\"\n- \"帮我添加一个任务...\"", "system")
+
+    def _send_message(self):
+        message = self.chat_input.get().strip()
+        if not message:
+            return
+
+        self.chat_input.delete(0, tk.END)
+        self._append_message("你", message, "user")
+
+        if self.ai_client.is_available():
+            self.status_bar.config(text="正在处理中...")
+
+            def process_and_respond():
+                try:
+                    response = self.interactive_assistant.process_message(message)
+                    self.root.after(0, lambda: self._append_message("助手", response, "assistant"))
+                    self.root.after(0, lambda: self.status_bar.config(text="AI助手已就绪 | 数据已保存到本地"))
+                except Exception as e:
+                    error_msg = f"处理出错: {str(e)}"
+                    print(error_msg)
+                    self.root.after(0, lambda: self._append_message("系统", f"❌ 处理出错: {str(e)}\n\n请检查：\n1. API Key是否正确\n2. 网络连接是否正常\n3. API服务是否可用", "system"))
+                    self.root.after(0, lambda: self.status_bar.config(text="处理出错，请检查设置"))
+
+            thread = threading.Thread(target=process_and_respond, daemon=True)
+            thread.start()
+        else:
+            try:
+                self.status_bar.config(text="正在处理中...")
+                response = self.interactive_assistant.process_message(message)
+                self._append_message("助手", response, "assistant")
+                self.status_bar.config(text="基础模式已就绪 | 数据已保存到本地")
+            except Exception as e:
+                error_msg = f"处理出错: {str(e)}"
+                print(error_msg)
+                self._append_message("系统", f"❌ 处理出错: {str(e)}", "system")
+                self.status_bar.config(text="处理出错")
+
+    def _append_message(self, sender: str, message: str, tag: str):
+        self.chat_history.configure(state=tk.NORMAL)
+
+        timestamp = datetime.now().strftime("%H:%M")
+        self.chat_history.insert(tk.END, f"[{timestamp}] ", "timestamp")
+        self.chat_history.insert(tk.END, f"{sender}: ", tag)
+        self.chat_history.insert(tk.END, f"{message}\n\n")
+
+        self.chat_history.see(tk.END)
+        self.chat_history.configure(state=tk.DISABLED)
+
+    def _create_schedule_tab(self):
+        schedule_frame = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(schedule_frame, text="📅 日程安排")
+
+        schedule_frame.columnconfigure(0, weight=1)
+        schedule_frame.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(schedule_frame)
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        ttk.Button(toolbar, text="➕ 添加日程", command=self._add_schedule_dialog).pack(side=tk.LEFT, padx=5)
+        ttk.Button(toolbar, text="🔄 刷新", command=self._refresh_schedules).pack(side=tk.LEFT, padx=5)
+
+        columns = ("time", "title", "description", "status")
+        self.schedule_tree = ttk.Treeview(schedule_frame, columns=columns, show="headings", height=15)
+
+        self.schedule_tree.heading("time", text="时间")
+        self.schedule_tree.heading("title", text="标题")
+        self.schedule_tree.heading("description", text="描述")
+        self.schedule_tree.heading("status", text="状态")
+
+        self.schedule_tree.column("time", width=150)
+        self.schedule_tree.column("title", width=200)
+        self.schedule_tree.column("description", width=350)
+        self.schedule_tree.column("status", width=100)
+
+        self.schedule_tree.grid(row=1, column=0, sticky="nsew")
+
+        scrollbar = ttk.Scrollbar(schedule_frame, orient=tk.VERTICAL, command=self.schedule_tree.yview)
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        self.schedule_tree.configure(yscrollcommand=scrollbar.set)
+
+        self.schedule_tree.bind("<Double-1>", self._on_schedule_double_click)
+        self._refresh_schedules()
+
+    def _refresh_schedules(self):
+        for item in self.schedule_tree.get_children():
+            self.schedule_tree.delete(item)
+
+        schedules = self.storage.get_all_items(ItemType.SCHEDULE)
+        schedules.sort(key=lambda x: x.get("scheduled_time", ""), reverse=True)
+
+        for s in schedules:
+            time_str = s.get("scheduled_time", "")
+            if time_str:
+                try:
+                    dt = datetime.fromisoformat(time_str)
+                    time_str = dt.strftime("%Y-%m-%d %H:%M")
+                except:
+                    pass
+
+            status_display = {
+                "pending": "⏳ 待处理",
+                "completed": "✅ 已完成",
+                "cancelled": "❌ 已取消"
+            }.get(s.get("status", "pending"), s.get("status"))
+
+            self.schedule_tree.insert("", tk.END, iid=s["id"], values=(
+                time_str,
+                s.get("title", ""),
+                s.get("description", "")[:50],
+                status_display
+            ))
+
+    def _add_schedule_dialog(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("添加日程")
+        dialog.geometry("500x400")
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        ttk.Label(dialog, text="标题:", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(20, 5))
+        title_entry = ttk.Entry(dialog, font=("微软雅黑", 10), width=50)
+        title_entry.pack(padx=20, pady=(0, 10))
+
+        ttk.Label(dialog, text="描述:", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(10, 5))
+        desc_text = scrolledtext.ScrolledText(dialog, font=("微软雅黑", 10), width=50, height=5)
+        desc_text.pack(padx=20, pady=(0, 10))
+
+        ttk.Label(dialog, text="时间 (格式: 2024-01-15 14:30):", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(10, 5))
+        time_entry = ttk.Entry(dialog, font=("微软雅黑", 10), width=50)
+        time_entry.insert(0, datetime.now().strftime("%Y-%m-%d %H:%M"))
+        time_entry.pack(padx=20, pady=(0, 10))
+
+        ttk.Label(dialog, text="标签 (用逗号分隔):", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(10, 5))
+        tags_entry = ttk.Entry(dialog, font=("微软雅黑", 10), width=50)
+        tags_entry.pack(padx=20, pady=(0, 20))
+
+        def save():
+            title = title_entry.get().strip()
+            if not title:
+                messagebox.showwarning("警告", "请输入标题")
+                return
+
+            time_str = time_entry.get().strip()
+            scheduled_time = None
+            if time_str:
+                try:
+                    dt = datetime.strptime(time_str, "%Y-%m-%d %H:%M")
+                    scheduled_time = dt.isoformat()
+                except ValueError:
+                    try:
+                        dt = datetime.strptime(time_str, "%Y-%m-%d")
+                        scheduled_time = dt.isoformat()
+                    except ValueError:
+                        messagebox.showwarning("警告", "时间格式不正确，请使用 2024-01-15 14:30 格式")
+                        return
+
+            tags = [t.strip() for t in tags_entry.get().split(",") if t.strip()]
+
+            item = ScheduleItem(
+                id="",
+                type=ItemType.SCHEDULE.value,
+                title=title,
+                description=desc_text.get("1.0", tk.END).strip(),
+                created_at="",
+                updated_at="",
+                status=ItemStatus.PENDING.value,
+                tags=tags,
+                priority=3,
+                scheduled_time=scheduled_time,
+                reminder_time=scheduled_time,
+                is_recurring=False,
+                reminder_sent=False
+            )
+
+            self.storage.save_item(item, ItemType.SCHEDULE)
+            self._refresh_schedules()
+            dialog.destroy()
+            self.status_bar.config(text=f"日程已添加: {title}")
+
+        ttk.Button(dialog, text="保存", command=save).pack(pady=10)
+
+    def _on_schedule_double_click(self, event):
+        selected = self.schedule_tree.selection()
+        if not selected:
+            return
+
+        item_id = selected[0]
+        self._show_item_actions_dialog(item_id, ItemType.SCHEDULE)
+
+    def _create_tasks_tab(self):
+        tasks_frame = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(tasks_frame, text="📋 待办任务")
+
+        tasks_frame.columnconfigure(0, weight=1)
+        tasks_frame.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(tasks_frame)
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        ttk.Button(toolbar, text="➕ 添加任务", command=lambda: self._add_item_dialog(ItemType.TASK)).pack(side=tk.LEFT, padx=5)
+        ttk.Button(toolbar, text="🔄 刷新", command=lambda: self._refresh_items(ItemType.TASK)).pack(side=tk.LEFT, padx=5)
+
+        columns = ("title", "description", "deadline", "status", "progress")
+        self.tasks_tree = ttk.Treeview(tasks_frame, columns=columns, show="headings", height=15)
+
+        self.tasks_tree.heading("title", text="标题")
+        self.tasks_tree.heading("description", text="描述")
+        self.tasks_tree.heading("deadline", text="截止时间")
+        self.tasks_tree.heading("status", text="状态")
+        self.tasks_tree.heading("progress", text="进度")
+
+        self.tasks_tree.column("title", width=200)
+        self.tasks_tree.column("description", width=300)
+        self.tasks_tree.column("deadline", width=150)
+        self.tasks_tree.column("status", width=100)
+        self.tasks_tree.column("progress", width=80)
+
+        self.tasks_tree.grid(row=1, column=0, sticky="nsew")
+        self.tasks_tree.bind("<Double-1>", lambda e: self._on_item_double_click(e, ItemType.TASK))
+
+        self._refresh_items(ItemType.TASK)
+
+    def _create_inspirations_tab(self):
+        insp_frame = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(insp_frame, text="💡 灵感记录")
+
+        insp_frame.columnconfigure(0, weight=1)
+        insp_frame.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(insp_frame)
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        ttk.Button(toolbar, text="➕ 添加灵感", command=lambda: self._add_item_dialog(ItemType.INSPIRATION)).pack(side=tk.LEFT, padx=5)
+        ttk.Button(toolbar, text="🔄 刷新", command=lambda: self._refresh_items(ItemType.INSPIRATION)).pack(side=tk.LEFT, padx=5)
+
+        columns = ("title", "description", "category", "created_at")
+        self.inspirations_tree = ttk.Treeview(insp_frame, columns=columns, show="headings", height=15)
+
+        self.inspirations_tree.heading("title", text="标题")
+        self.inspirations_tree.heading("description", text="描述")
+        self.inspirations_tree.heading("category", text="分类")
+        self.inspirations_tree.heading("created_at", text="创建时间")
+
+        self.inspirations_tree.column("title", width=200)
+        self.inspirations_tree.column("description", width=350)
+        self.inspirations_tree.column("category", width=100)
+        self.inspirations_tree.column("created_at", width=150)
+
+        self.inspirations_tree.grid(row=1, column=0, sticky="nsew")
+        self.inspirations_tree.bind("<Double-1>", lambda e: self._on_item_double_click(e, ItemType.INSPIRATION))
+
+        self._refresh_items(ItemType.INSPIRATION)
+
+    def _create_videos_tab(self):
+        videos_frame = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(videos_frame, text="🎬 稍后观看")
+
+        videos_frame.columnconfigure(0, weight=1)
+        videos_frame.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(videos_frame)
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        ttk.Button(toolbar, text="➕ 添加视频", command=lambda: self._add_video_dialog()).pack(side=tk.LEFT, padx=5)
+        ttk.Button(toolbar, text="🔄 刷新", command=lambda: self._refresh_items(ItemType.VIDEO)).pack(side=tk.LEFT, padx=5)
+
+        columns = ("title", "url", "platform", "status")
+        self.videos_tree = ttk.Treeview(videos_frame, columns=columns, show="headings", height=15)
+
+        self.videos_tree.heading("title", text="标题")
+        self.videos_tree.heading("url", text="链接")
+        self.videos_tree.heading("platform", text="平台")
+        self.videos_tree.heading("status", text="状态")
+
+        self.videos_tree.column("title", width=250)
+        self.videos_tree.column("url", width=350)
+        self.videos_tree.column("platform", width=100)
+        self.videos_tree.column("status", width=100)
+
+        self.videos_tree.grid(row=1, column=0, sticky="nsew")
+        self.videos_tree.bind("<Double-1>", lambda e: self._on_item_double_click(e, ItemType.VIDEO))
+
+        self._refresh_items(ItemType.VIDEO)
+
+    def _add_video_dialog(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("添加视频")
+        dialog.geometry("500x350")
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        ttk.Label(dialog, text="标题:", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(20, 5))
+        title_entry = ttk.Entry(dialog, font=("微软雅黑", 10), width=50)
+        title_entry.pack(padx=20, pady=(0, 10))
+
+        ttk.Label(dialog, text="视频链接:", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(10, 5))
+        url_entry = ttk.Entry(dialog, font=("微软雅黑", 10), width=50)
+        url_entry.pack(padx=20, pady=(0, 10))
+
+        ttk.Label(dialog, text="描述:", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(10, 5))
+        desc_entry = ttk.Entry(dialog, font=("微软雅黑", 10), width=50)
+        desc_entry.pack(padx=20, pady=(0, 20))
+
+        def save():
+            title = title_entry.get().strip()
+            url = url_entry.get().strip()
+
+            if not title and not url:
+                messagebox.showwarning("警告", "请输入标题或链接")
+                return
+
+            platform = ""
+            if "bilibili.com" in url or "b23.tv" in url:
+                platform = "哔哩哔哩"
+            elif "youtube.com" in url or "youtu.be" in url:
+                platform = "YouTube"
+            elif "douyin.com" in url:
+                platform = "抖音"
+
+            if not title:
+                title = f"视频 ({platform or '未知'})"
+
+            item = VideoItem(
+                id="",
+                type=ItemType.VIDEO.value,
+                title=title,
+                description=desc_entry.get().strip(),
+                created_at="",
+                updated_at="",
+                status=ItemStatus.PENDING.value,
+                tags=["视频"],
+                priority=3,
+                url=url,
+                platform=platform,
+                watched=False,
+                watch_progress=0
+            )
+
+            self.storage.save_item(item, ItemType.VIDEO)
+            self._refresh_items(ItemType.VIDEO)
+            dialog.destroy()
+            self.status_bar.config(text=f"视频已添加: {title}")
+
+        ttk.Button(dialog, text="保存", command=save).pack(pady=10)
+
+    def _refresh_items(self, item_type: ItemType):
+        tree = None
+        if item_type == ItemType.TASK and hasattr(self, 'tasks_tree'):
+            tree = self.tasks_tree
+        elif item_type == ItemType.INSPIRATION and hasattr(self, 'inspirations_tree'):
+            tree = self.inspirations_tree
+        elif item_type == ItemType.VIDEO and hasattr(self, 'videos_tree'):
+            tree = self.videos_tree
+
+        if tree is None:
+            return
+
+        for item in tree.get_children():
+            tree.delete(item)
+
+        items = self.storage.get_all_items(item_type)
+        items.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+
+        for item in items:
+            status_display = {
+                "pending": "⏳ 待处理",
+                "completed": "✅ 已完成",
+                "cancelled": "❌ 已取消"
+            }.get(item.get("status", "pending"), item.get("status"))
+
+            if item_type == ItemType.TASK:
+                deadline = item.get("deadline", "")
+                if deadline:
+                    try:
+                        dt = datetime.fromisoformat(deadline)
+                        deadline = dt.strftime("%Y-%m-%d %H:%M")
+                    except:
+                        pass
+                tree.insert("", tk.END, iid=item["id"], values=(
+                    item.get("title", ""),
+                    item.get("description", "")[:40],
+                    deadline,
+                    status_display,
+                    f"{item.get('progress', 0)}%"
+                ))
+
+            elif item_type == ItemType.INSPIRATION:
+                created_at = item.get("created_at", "")
+                if created_at:
+                    try:
+                        dt = datetime.fromisoformat(created_at)
+                        created_at = dt.strftime("%Y-%m-%d %H:%M")
+                    except:
+                        pass
+                tree.insert("", tk.END, iid=item["id"], values=(
+                    item.get("title", ""),
+                    item.get("description", "")[:50],
+                    item.get("category", "general"),
+                    created_at
+                ))
+
+            elif item_type == ItemType.VIDEO:
+                tree.insert("", tk.END, iid=item["id"], values=(
+                    item.get("title", ""),
+                    item.get("url", "")[:50],
+                    item.get("platform", ""),
+                    status_display
+                ))
+
+    def _add_item_dialog(self, item_type: ItemType):
+        type_names = {
+            ItemType.TASK: "任务",
+            ItemType.INSPIRATION: "灵感"
+        }
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"添加{type_names.get(item_type, '项目')}")
+        dialog.geometry("500x400")
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        ttk.Label(dialog, text="标题:", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(20, 5))
+        title_entry = ttk.Entry(dialog, font=("微软雅黑", 10), width=50)
+        title_entry.pack(padx=20, pady=(0, 10))
+
+        ttk.Label(dialog, text="描述:", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(10, 5))
+        desc_text = scrolledtext.ScrolledText(dialog, font=("微软雅黑", 10), width=50, height=6)
+        desc_text.pack(padx=20, pady=(0, 10))
+
+        if item_type == ItemType.TASK:
+            ttk.Label(dialog, text="截止时间 (可选, 格式: 2024-01-15 14:30):", font=("微软雅黑", 10)).pack(anchor=tk.W, padx=20, pady=(10, 5))
+            deadline_entry = ttk.Entry(dialog, font=("微软雅黑", 10), width=50)
+            deadline_entry.pack(padx=20, pady=(0, 10))
+        else:
+            deadline_entry = None
+
+        def save():
+            title = title_entry.get().strip()
+            if not title:
+                messagebox.showwarning("警告", "请输入标题")
+                return
+
+            description = desc_text.get("1.0", tk.END).strip()
+
+            if item_type == ItemType.TASK:
+                deadline = None
+                if deadline_entry:
+                    deadline_str = deadline_entry.get().strip()
+                    if deadline_str:
+                        try:
+                            dt = datetime.strptime(deadline_str, "%Y-%m-%d %H:%M")
+                            deadline = dt.isoformat()
+                        except ValueError:
+                            try:
+                                dt = datetime.strptime(deadline_str, "%Y-%m-%d")
+                                deadline = dt.isoformat()
+                            except ValueError:
+                                messagebox.showwarning("警告", "时间格式不正确")
+                                return
+
+                item = TaskItem(
+                    id="",
+                    type=ItemType.TASK.value,
+                    title=title,
+                    description=description,
+                    created_at="",
+                    updated_at="",
+                    status=ItemStatus.PENDING.value,
+                    tags=["任务"],
+                    priority=3,
+                    deadline=deadline,
+                    progress=0
+                )
+                self.storage.save_item(item, ItemType.TASK)
+
+            else:
+                item = InspirationItem(
+                    id="",
+                    type=ItemType.INSPIRATION.value,
+                    title=title,
+                    description=description,
+                    created_at="",
+                    updated_at="",
+                    status=ItemStatus.PENDING.value,
+                    tags=["灵感"],
+                    priority=3,
+                    category="general"
+                )
+                self.storage.save_item(item, ItemType.INSPIRATION)
+
+            self._refresh_items(item_type)
+            dialog.destroy()
+            self.status_bar.config(text=f"已添加: {title}")
+
+        ttk.Button(dialog, text="保存", command=save).pack(pady=10)
+
+    def _on_item_double_click(self, event, item_type: ItemType):
+        tree = None
+        if item_type == ItemType.TASK and hasattr(self, 'tasks_tree'):
+            tree = self.tasks_tree
+        elif item_type == ItemType.INSPIRATION and hasattr(self, 'inspirations_tree'):
+            tree = self.inspirations_tree
+        elif item_type == ItemType.VIDEO and hasattr(self, 'videos_tree'):
+            tree = self.videos_tree
+
+        if tree is None:
+            return
+
+        selected = tree.selection()
+        if not selected:
+            return
+
+        item_id = selected[0]
+        self._show_item_actions_dialog(item_id, item_type)
+
+    def _show_item_actions_dialog(self, item_id: str, item_type: ItemType):
+        item = self.storage.get_item(item_id, item_type)
+        if not item:
+            return
+
+        type_names = {
+            ItemType.SCHEDULE: "日程",
+            ItemType.TASK: "任务",
+            ItemType.INSPIRATION: "灵感",
+            ItemType.VIDEO: "视频"
+        }
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"{type_names.get(item_type, '项目')}详情")
+        dialog.geometry("500x450")
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        info_frame = ttk.LabelFrame(dialog, text="详情", padding="10")
+        info_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+
+        ttk.Label(info_frame, text=f"标题: {item.get('title', '')}", font=("微软雅黑", 11, "bold")).pack(anchor=tk.W, pady=5)
+
+        ttk.Label(info_frame, text=f"状态: {item.get('status', 'pending')}", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=5)
+
+        if item.get("description"):
+            ttk.Label(info_frame, text="描述:", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=(10, 5))
+            desc_text = scrolledtext.ScrolledText(info_frame, font=("微软雅黑", 10), width=50, height=5)
+            desc_text.insert(tk.END, item.get("description", ""))
+            desc_text.configure(state=tk.DISABLED)
+            desc_text.pack(anchor=tk.W)
+
+        if item.get("url"):
+            ttk.Label(info_frame, text=f"链接: {item.get('url', '')}", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=5)
+
+        button_frame = ttk.Frame(dialog)
+        button_frame.pack(fill=tk.X, padx=20, pady=(0, 20))
+
+        def mark_completed():
+            self.storage.update_item_status(item_id, item_type, ItemStatus.COMPLETED)
+            if item_type == ItemType.SCHEDULE:
+                self._refresh_schedules()
+            else:
+                self._refresh_items(item_type)
+            dialog.destroy()
+            self.status_bar.config(text=f"已标记为完成: {item.get('title', '')}")
+
+        def delete_item():
+            if messagebox.askyesno("确认", "确定要删除这个项目吗？"):
+                self.storage.delete_item(item_id, item_type)
+                if item_type == ItemType.SCHEDULE:
+                    self._refresh_schedules()
+                else:
+                    self._refresh_items(item_type)
+                dialog.destroy()
+                self.status_bar.config(text="已删除")
+
+        if item.get("status") != "completed":
+            ttk.Button(button_frame, text="✅ 标记完成", command=mark_completed).pack(side=tk.LEFT, padx=5)
+
+        ttk.Button(button_frame, text="🗑️ 删除", command=delete_item).pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="关闭", command=dialog.destroy).pack(side=tk.RIGHT, padx=5)
+
+    def _create_settings_tab(self):
+        settings_frame = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(settings_frame, text="⚙️ 设置")
+
+        api_frame = ttk.LabelFrame(settings_frame, text="AI API 设置", padding="10")
+        api_frame.pack(fill=tk.X, padx=10, pady=10)
+
+        provider_defaults = {
+            "openai": {
+                "base_url": "https://api.openai.com/v1",
+                "model": "gpt-3.5-turbo",
+                "description": "OpenAI API"
+            },
+            "bailian": {
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "model": "qwen-turbo",
+                "description": "阿里云百炼API"
+            },
+            "dashscope": {
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "model": "qwen-turbo",
+                "description": "阿里云DashScope API"
+            },
+            "anthropic": {
+                "base_url": "https://api.anthropic.com/v1",
+                "model": "claude-3-sonnet-20240229",
+                "description": "Anthropic Claude API"
+            }
+        }
+
+        ttk.Label(api_frame, text="API Provider:", font=("微软雅黑", 10)).grid(row=0, column=0, sticky=tk.W, pady=5)
+        provider_var = tk.StringVar(value=self.config.get("ai_api", {}).get("provider", "openai"))
+        provider_combo = ttk.Combobox(api_frame, textvariable=provider_var, values=["openai", "bailian", "dashscope", "anthropic"], width=30)
+        provider_combo.grid(row=0, column=1, sticky=tk.W, padx=10, pady=5)
+
+        ttk.Label(api_frame, text="API Key:", font=("微软雅黑", 10)).grid(row=1, column=0, sticky=tk.W, pady=5)
+        api_key_var = tk.StringVar(value=self.config.get("ai_api", {}).get("api_key", ""))
+        api_key_entry = ttk.Entry(api_frame, textvariable=api_key_var, width=50, show="*")
+        api_key_entry.grid(row=1, column=1, sticky=tk.W, padx=10, pady=5)
+
+        ttk.Label(api_frame, text="Model:", font=("微软雅黑", 10)).grid(row=2, column=0, sticky=tk.W, pady=5)
+        model_var = tk.StringVar(value=self.config.get("ai_api", {}).get("model", "gpt-3.5-turbo"))
+        model_entry = ttk.Entry(api_frame, textvariable=model_var, width=30)
+        model_entry.grid(row=2, column=1, sticky=tk.W, padx=10, pady=5)
+
+        ttk.Label(api_frame, text="Base URL:", font=("微软雅黑", 10)).grid(row=3, column=0, sticky=tk.W, pady=5)
+        base_url_var = tk.StringVar(value=self.config.get("ai_api", {}).get("base_url", "https://api.openai.com/v1"))
+        base_url_entry = ttk.Entry(api_frame, textvariable=base_url_var, width=50)
+        base_url_entry.grid(row=3, column=1, sticky=tk.W, padx=10, pady=5)
+
+        def on_provider_changed(event=None):
+            provider = provider_var.get().lower()
+            if provider in provider_defaults:
+                defaults = provider_defaults[provider]
+                current_base_url = base_url_var.get()
+                current_model = model_var.get()
+
+                if not current_base_url or current_base_url in [v["base_url"] for k, v in provider_defaults.items()]:
+                    base_url_var.set(defaults["base_url"])
+
+                if not current_model or current_model in [v["model"] for k, v in provider_defaults.items()]:
+                    model_var.set(defaults["model"])
+
+        provider_combo.bind("<<ComboboxSelected>>", on_provider_changed)
+
+        info_label = ttk.Label(api_frame, text="提示: 选择Provider后会自动填充默认的Base URL和Model", font=("微软雅黑", 9), foreground="gray")
+        info_label.grid(row=4, column=0, columnspan=2, sticky=tk.W, padx=5, pady=5)
+
+        def save_api_settings():
+            self.config["ai_api"] = {
+                "provider": provider_var.get(),
+                "api_key": api_key_var.get(),
+                "model": model_var.get(),
+                "base_url": base_url_var.get()
+            }
+
+            config_path = os.path.join(os.path.dirname(__file__), "config", "config.json")
+            with open(config_path, "w", encoding="utf-8") as f:
+                json.dump(self.config, f, ensure_ascii=False, indent=2)
+
+            self.ai_client = AIClient(self.config, self.storage)
+            self.interactive_assistant = InteractiveAssistant(self.config, self.storage, self.ai_client)
+
+            messagebox.showinfo("成功", "设置已保存")
+            self.status_bar.config(text="API设置已更新")
+
+        ttk.Button(api_frame, text="保存设置", command=save_api_settings).grid(row=5, column=0, padx=5, pady=10)
+
+        def test_api():
+            self.status_bar.config(text="正在测试API连接...")
+
+            def run_test():
+                try:
+                    result = self.ai_client.test_connection()
+
+                    def show_result():
+                        if result.get("success"):
+                            messagebox.showinfo(
+                                "测试成功",
+                                f"✅ API连接成功！\n\n"
+                                f"模型: {result.get('model', '未知')}\n"
+                                f"回复: {result.get('reply', '无')}\n\n"
+                                f"{result.get('details', '')}"
+                            )
+                            self.status_bar.config(text="API测试成功！")
+                        else:
+                            messagebox.showerror(
+                                "测试失败",
+                                f"❌ {result.get('error', '未知错误')}\n\n"
+                                f"{result.get('details', '')}"
+                            )
+                            self.status_bar.config(text="API测试失败")
+
+                    self.root.after(0, show_result)
+                except Exception as e:
+                    def show_error():
+                        messagebox.showerror("测试错误", f"测试过程中出错: {str(e)}")
+                        self.status_bar.config(text="API测试出错")
+                    self.root.after(0, show_error)
+
+            thread = threading.Thread(target=run_test, daemon=True)
+            thread.start()
+
+        ttk.Button(api_frame, text="测试API连接", command=test_api).grid(row=5, column=1, padx=5, pady=10)
+
+        status_frame = ttk.LabelFrame(settings_frame, text="状态", padding="10")
+        status_frame.pack(fill=tk.X, padx=10, pady=10)
+
+        ai_status = "✅ AI API 已配置" if self.ai_client.is_available() else "⚠️ AI API 未配置"
+        ttk.Label(status_frame, text=f"AI 状态: {ai_status}", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=5)
+
+        data_path = os.path.abspath(self.config.get("storage", {}).get("data_dir", "./data"))
+        ttk.Label(status_frame, text=f"数据存储位置: {data_path}", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=5)
+
+        stats_frame = ttk.LabelFrame(settings_frame, text="数据统计", padding="10")
+        stats_frame.pack(fill=tk.X, padx=10, pady=10)
+
+        def update_stats():
+            schedules_count = len(self.storage.get_all_items(ItemType.SCHEDULE))
+            tasks_count = len(self.storage.get_all_items(ItemType.TASK))
+            inspirations_count = len(self.storage.get_all_items(ItemType.INSPIRATION))
+            videos_count = len(self.storage.get_all_items(ItemType.VIDEO))
+            chat_count = len(self.storage.get_chat_history())
+
+            for widget in stats_frame.winfo_children():
+                widget.destroy()
+
+            ttk.Label(stats_frame, text=f"📅 日程: {schedules_count} 条", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=2)
+            ttk.Label(stats_frame, text=f"📋 任务: {tasks_count} 条", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=2)
+            ttk.Label(stats_frame, text=f"💡 灵感: {inspirations_count} 条", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=2)
+            ttk.Label(stats_frame, text=f"🎬 视频: {videos_count} 条", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=2)
+            ttk.Label(stats_frame, text=f"💬 对话: {chat_count} 条", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=2)
+
+        update_stats()
+        ttk.Button(stats_frame, text="刷新统计", command=update_stats).pack(pady=10)
+
+    def _on_reminder(self, reminder):
+        def show_reminder():
+            messagebox.showinfo(
+                "🔔 提醒",
+                f"{reminder.title}\n\n{reminder.message}"
+            )
+            self._append_message("系统", f"提醒: {reminder.title}", "system")
+
+        self.root.after(0, show_reminder)
+
+    def _start_initiative_check(self):
+        def check():
+            while True:
+                try:
+                    if self.interactive_assistant.should_initiate_interaction():
+                        message = self.interactive_assistant.get_initiative_message()
+                        self.root.after(0, lambda: self._append_message("助手", message, "assistant"))
+                except Exception as e:
+                    print(f"主动交互检查错误: {e}")
+
+                time.sleep(300)
+
+        thread = threading.Thread(target=check, daemon=True)
+        thread.start()
+
+    def _on_close(self):
+        self.reminder_manager.stop()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+
+    style = ttk.Style()
+    style.theme_use("clam")
+
+    app = AIAssistantApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
