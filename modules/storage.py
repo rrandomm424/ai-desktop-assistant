@@ -12,6 +12,7 @@ class ItemType(Enum):
     VIDEO = "video"
     TASK = "task"
     NOTE = "note"
+    SKILL = "skill"
 
 
 class ItemStatus(Enum):
@@ -75,6 +76,18 @@ class TaskItem(BaseItem):
 
 
 @dataclass
+class SkillItem(BaseItem):
+    file_path: str = ""
+    version: str = "1.0.0"
+    author: str = ""
+    is_enabled: bool = True
+    usage_count: int = 0
+    last_used_at: Optional[str] = None
+    skill_type: str = "general"
+    trigger_keywords: List[str] = None
+
+
+@dataclass
 class ChatMessage:
     id: str
     role: str
@@ -103,6 +116,7 @@ class StorageManager:
             "videos.json": [],
             "tasks.json": [],
             "notes.json": [],
+            "skills.json": [],
             "chat_history.json": [],
             "memories.json": []
         }
@@ -135,6 +149,7 @@ class StorageManager:
             ItemType.INSPIRATION: "inspirations.json",
             ItemType.VIDEO: "videos.json",
             ItemType.TASK: "tasks.json",
+            ItemType.SKILL: "skills.json",
         }
         return type_map.get(item_type, "notes.json")
 
@@ -286,3 +301,45 @@ class StorageManager:
                 self._write_json(filename, schedules)
                 return True
         return False
+
+    def get_all_skills(self) -> List[Dict[str, Any]]:
+        return self.get_all_items(ItemType.SKILL)
+
+    def get_enabled_skills(self) -> List[Dict[str, Any]]:
+        skills = self.get_all_skills()
+        return [s for s in skills if s.get("is_enabled", False)]
+
+    def get_skill_by_id(self, skill_id: str) -> Optional[Dict[str, Any]]:
+        return self.get_item(skill_id, ItemType.SKILL)
+
+    def save_skill(self, skill: SkillItem) -> str:
+        return self.save_item(skill, ItemType.SKILL)
+
+    def toggle_skill(self, skill_id: str) -> Optional[bool]:
+        skills = self.get_all_skills()
+        for skill in skills:
+            if skill.get("id") == skill_id:
+                skill["is_enabled"] = not skill.get("is_enabled", True)
+                skill["updated_at"] = datetime.now().isoformat()
+                self._write_json("skills.json", skills)
+                return skill["is_enabled"]
+        return None
+
+    def update_skill_usage(self, skill_id: str) -> bool:
+        skills = self.get_all_skills()
+        for skill in skills:
+            if skill.get("id") == skill_id:
+                skill["usage_count"] = skill.get("usage_count", 0) + 1
+                skill["last_used_at"] = datetime.now().isoformat()
+                skill["updated_at"] = datetime.now().isoformat()
+                self._write_json("skills.json", skills)
+                return True
+        return False
+
+    def delete_skill(self, skill_id: str) -> bool:
+        return self.delete_item(skill_id, ItemType.SKILL)
+
+    def get_most_used_skills(self, limit: int = 5) -> List[Dict[str, Any]]:
+        skills = self.get_enabled_skills()
+        skills.sort(key=lambda x: x.get("usage_count", 0), reverse=True)
+        return skills[:limit]
