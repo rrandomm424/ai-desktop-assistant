@@ -14,6 +14,14 @@ except ImportError:
     Image = None
     pystray = None
 
+try:
+    from pynput import keyboard
+    from pynput.keyboard import Key, KeyCode
+except ImportError:
+    keyboard = None
+    Key = None
+    KeyCode = None
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from modules import (
@@ -36,6 +44,10 @@ class SystemTrayApp:
         self.ai_client = AIClient(self.config, self.storage)
         self.reminder_manager = ReminderManager(self.config, self.storage)
         self.interactive_assistant = InteractiveAssistant(self.config, self.storage, self.ai_client)
+        
+        self.pressed_keys = set()
+        self.hotkey_listener: Optional[keyboard.Listener] = None
+        self.hotkey_cooldown = False
 
         self.reminder_manager.add_callback(self._on_reminder)
 
@@ -153,12 +165,62 @@ class SystemTrayApp:
             self.root.quit()
         sys.exit(0)
 
+    def _setup_hotkey_listener(self):
+        if keyboard is None:
+            print("警告: pynput未安装，全局热键功能不可用")
+            return
+
+        def on_press(key):
+            try:
+                if hasattr(key, 'char') and key.char:
+                    self.pressed_keys.add(key.char.lower())
+                elif hasattr(key, 'vk'):
+                    pass
+            except:
+                pass
+
+            self._check_hotkey()
+
+        def on_release(key):
+            try:
+                if hasattr(key, 'char') and key.char:
+                    self.pressed_keys.discard(key.char.lower())
+            except:
+                pass
+
+        self.hotkey_listener = keyboard.Listener(
+            on_press=on_press,
+            on_release=on_release
+        )
+        self.hotkey_listener.start()
+        print("全局热键监听已启动 (快捷键: Z+X+C)")
+
+    def _check_hotkey(self):
+        if self.hotkey_cooldown:
+            return
+
+        required_keys = {'z', 'x', 'c'}
+        if required_keys.issubset(self.pressed_keys):
+            self.hotkey_cooldown = True
+            print("触发快捷键: Z+X+C")
+            if self.root:
+                self.root.after(0, self._toggle_window)
+            
+            def reset_cooldown():
+                import time
+                time.sleep(0.5)
+                self.hotkey_cooldown = False
+            
+            thread = threading.Thread(target=reset_cooldown, daemon=True)
+            thread.start()
+
     def _run_tray(self):
         if self.tray_icon:
             self.tray_icon.run()
 
     def start(self):
         self._setup_tray()
+        self._setup_hotkey_listener()
 
         if self.tray_icon:
             tray_thread = threading.Thread(target=self._run_tray, daemon=True)

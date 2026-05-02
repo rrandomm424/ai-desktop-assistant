@@ -41,6 +41,11 @@ class AIAssistantApp:
         self.ai_client = AIClient(self.config, self.storage)
         self.reminder_manager = ReminderManager(self.config, self.storage)
         self.interactive_assistant = InteractiveAssistant(self.config, self.storage, self.ai_client)
+        
+        self.is_thinking = False
+        self.thinking_animation_id = None
+        self.thinking_dot_count = 0
+        self.thinking_message_pos = None
 
         self.reminder_manager.add_callback(self._on_reminder)
         self.reminder_manager.start()
@@ -104,11 +109,27 @@ class AIAssistantApp:
         self.chat_history.tag_configure("timestamp", foreground="#9e9e9e", font=("微软雅黑", 8))
 
         input_frame = ttk.Frame(chat_frame)
-        input_frame.grid(row=1, column=0, sticky="ew", padx=(0, 5))
+        input_frame.grid(row=1, column=0, sticky="nsew", padx=(0, 5))
+        input_frame.columnconfigure(0, weight=1)
+        input_frame.rowconfigure(0, weight=1)
 
-        self.chat_input = ttk.Entry(input_frame, font=("微软雅黑", 11))
-        self.chat_input.pack(fill=tk.X, expand=True)
-        self.chat_input.bind("<Return>", lambda e: self._send_message())
+        self.chat_input = scrolledtext.ScrolledText(
+            input_frame,
+            font=("微软雅黑", 11),
+            wrap=tk.WORD,
+            height=3
+        )
+        self.chat_input.grid(row=0, column=0, sticky="nsew")
+        self.chat_input.bind("<Return>", self._on_input_return)
+        self.chat_input.bind("<Shift-Return>", self._on_input_shift_return)
+
+        input_hint = ttk.Label(
+            input_frame,
+            text="提示: Enter发送, Shift+Enter换行",
+            font=("微软雅黑", 8),
+            foreground="gray"
+        )
+        input_hint.grid(row=1, column=0, sticky=tk.W, pady=(2, 0))
 
         send_button = ttk.Button(
             chat_frame,
@@ -116,45 +137,138 @@ class AIAssistantApp:
             command=self._send_message,
             width=10
         )
-        send_button.grid(row=1, column=1)
+        send_button.grid(row=1, column=1, sticky=tk.N)
 
         self._append_message("系统", "你好！我是你的AI桌面助手。\n你可以告诉我你的日程安排、想法灵感、想看的视频或者待办任务，我会帮你记录并在合适的时候提醒你。\n\n试试说：\n- \"明天下午3点有个会议\"\n- \"我有一个想法...\"\n- \"这个视频稍后看\"\n- \"帮我添加一个任务...\"", "system")
 
+    def _start_thinking_animation(self):
+        self.is_thinking = True
+        self.thinking_dot_count = 0
+        self._append_thinking_message()
+        self._update_thinking_animation()
+
+    def _append_thinking_message(self):
+        self.chat_history.configure(state=tk.NORMAL)
+        
+        timestamp = datetime.now().strftime("%H:%M")
+        self.thinking_message_pos = self.chat_history.index(tk.END)
+        self.chat_history.insert(tk.END, f"[{timestamp}] ", "timestamp")
+        self.chat_history.insert(tk.END, "助手: ", "assistant")
+        self.chat_history.insert(tk.END, "正在思考.\n\n")
+        
+        self.chat_history.see(tk.END)
+        self.chat_history.configure(state=tk.DISABLED)
+
+    def _update_thinking_animation(self):
+        if not self.is_thinking:
+            return
+        
+        self.thinking_dot_count = (self.thinking_dot_count + 1) % 4
+        dots = "." * self.thinking_dot_count
+        spaces = " " * (3 - self.thinking_dot_count)
+        
+        self.chat_history.configure(state=tk.NORMAL)
+        current_pos = self.chat_history.index(tk.END)
+        
+        lines = self.chat_history.get("1.0", tk.END).split('\n')
+        for i, line in enumerate(reversed(lines)):
+            if "正在思考" in line:
+                line_idx = len(lines) - i
+                start_idx = f"{line_idx}.0"
+                end_idx = f"{line_idx}.end"
+                
+                line_content = self.chat_history.get(start_idx, end_idx)
+                if "正在思考" in line_content:
+                    new_content = line_content.replace("正在思考" + "." * (line_content.count(".") - line_content.count("正在思考")), 
+                                                       "正在思考" + dots)
+                    self.chat_history.delete(start_idx, end_idx)
+                    self.chat_history.insert(start_idx, f"正在思考{dots}")
+                break
+        
+        self.chat_history.see(tk.END)
+        self.chat_history.configure(state=tk.DISABLED)
+        
+        self.thinking_animation_id = self.root.after(300, self._update_thinking_animation)
+
+    def _stop_thinking_animation(self):
+        self.is_thinking = False
+        if self.thinking_animation_id:
+            self.root.after_cancel(self.thinking_animation_id)
+            self.thinking_animation_id = None
+        
+        if self.thinking_message_pos:
+            self.chat_history.configure(state=tk.NORMAL)
+            lines = self.chat_history.get("1.0", tk.END).split('\n')
+            for i, line in enumerate(reversed(lines)):
+                if "正在思考" in line:
+                    line_idx = len(lines) - i
+                    start_idx = f"{line_idx-1}.0"
+                    end_idx = f"{line_idx+1}.end"
+                    try:
+                        self.chat_history.delete(start_idx, end_idx)
+                    except:
+                        pass
+                    break
+            self.chat_history.configure(state=tk.DISABLED)
+            self.thinking_message_pos = None
+
     def _send_message(self):
-        message = self.chat_input.get().strip()
+        message = self.chat_input.get("1.0", tk.END).strip()
         if not message:
             return
 
-        self.chat_input.delete(0, tk.END)
+        self.chat_input.delete("1.0", tk.END)
         self._append_message("你", message, "user")
 
         if self.ai_client.is_available():
             self.status_bar.config(text="正在处理中...")
+            self._start_thinking_animation()
 
             def process_and_respond():
                 try:
                     response = self.interactive_assistant.process_message(message)
-                    self.root.after(0, lambda: self._append_message("助手", response, "assistant"))
-                    self.root.after(0, lambda: self.status_bar.config(text="AI助手已就绪 | 数据已保存到本地"))
+                    def update_ui():
+                        self._stop_thinking_animation()
+                        self._append_message("助手", response, "assistant")
+                        self.status_bar.config(text="AI助手已就绪 | 数据已保存到本地")
+                    self.root.after(0, update_ui)
                 except Exception as e:
                     error_msg = f"处理出错: {str(e)}"
                     print(error_msg)
-                    self.root.after(0, lambda: self._append_message("系统", f"❌ 处理出错: {str(e)}\n\n请检查：\n1. API Key是否正确\n2. 网络连接是否正常\n3. API服务是否可用", "system"))
-                    self.root.after(0, lambda: self.status_bar.config(text="处理出错，请检查设置"))
+                    def update_ui_error():
+                        self._stop_thinking_animation()
+                        self._append_message("系统", f"❌ 处理出错: {str(e)}\n\n请检查：\n1. API Key是否正确\n2. 网络连接是否正常\n3. API服务是否可用", "system")
+                        self.status_bar.config(text="处理出错，请检查设置")
+                    self.root.after(0, update_ui_error)
 
             thread = threading.Thread(target=process_and_respond, daemon=True)
             thread.start()
         else:
             try:
                 self.status_bar.config(text="正在处理中...")
+                self._start_thinking_animation()
+                import time
+                time.sleep(0.5)
                 response = self.interactive_assistant.process_message(message)
+                self._stop_thinking_animation()
                 self._append_message("助手", response, "assistant")
                 self.status_bar.config(text="基础模式已就绪 | 数据已保存到本地")
             except Exception as e:
                 error_msg = f"处理出错: {str(e)}"
                 print(error_msg)
+                self._stop_thinking_animation()
                 self._append_message("系统", f"❌ 处理出错: {str(e)}", "system")
                 self.status_bar.config(text="处理出错")
+
+    def _on_input_return(self, event):
+        if event.state & 0x0001:
+            return
+        self._send_message()
+        return "break"
+
+    def _on_input_shift_return(self, event):
+        self.chat_input.insert(tk.INSERT, "\n")
+        return "break"
 
     def _append_message(self, sender: str, message: str, tag: str):
         self.chat_history.configure(state=tk.NORMAL)
