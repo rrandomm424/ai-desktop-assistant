@@ -14,6 +14,14 @@ from .ai_client import AIClient, SYSTEM_PROMPT
 from .reminder import ReminderManager, Reminder, InteractiveAssistant
 from .skill_manager import SkillManager, BaseSkill, SkillResult
 from .video_fetcher import VideoFetcher, VideoInfo, get_video_info, detect_video_platform
+from .web_extractor import (
+    WebExtractor,
+    WebPageContent,
+    web_extractor,
+    get_web_content,
+    extract_video_info,
+    set_mcp_runner
+)
 
 __all__ = [
     "StorageManager",
@@ -37,5 +45,11 @@ __all__ = [
     "VideoFetcher",
     "VideoInfo",
     "get_video_info",
-    "detect_video_platform"
+    "detect_video_platform",
+    "WebExtractor",
+    "WebPageContent",
+    "web_extractor",
+    "get_web_content",
+    "extract_video_info",
+    "set_mcp_runner"
 ]
