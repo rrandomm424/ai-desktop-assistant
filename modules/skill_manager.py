@@ -92,36 +92,102 @@ class VideoLinkSkill(BaseSkill):
         ]
         self.video_fetcher = VideoFetcher()
         self._url_pattern = re.compile(
-            r'https?://[^\s<>\"\'\\]+|www\.[^\s<>\"\'\\]+',
+            r'https?://[^\s<>\"\'\,\)\]]+|www\.[^\s<>\"\'\,\)\]]+|b23\.tv/[a-zA-Z0-9]+|youtu\.be/[a-zA-Z0-9_-]+',
             re.IGNORECASE
         )
+        self._video_platforms = {
+            "bilibili": [r"bilibili\.com", r"b23\.tv", r"b站", r"哔哩哔哩"],
+            "youtube": [r"youtube\.com", r"youtu\.be", r"youtube", r"油管"],
+            "douyin": [r"douyin\.com", r"iesdouyin\.com", r"抖音"]
+        }
 
     def can_handle(self, message: str) -> bool:
         urls = self._extract_urls(message)
-        if not urls:
-            return False
+        if urls:
+            for url in urls:
+                platform = self._detect_platform(url)
+                if platform != "未知":
+                    return True
         
-        for url in urls:
-            platform, _ = detect_video_platform(url)
-            if platform != "未知":
+        for keyword in self.trigger_keywords:
+            if keyword.lower() in message.lower():
                 return True
         
         return False
 
     def _extract_urls(self, message: str) -> List[str]:
+        print(f"[VideoLinkSkill] Extracting URLs from message: {message}")
+        
         urls = self._url_pattern.findall(message)
+        print(f"[VideoLinkSkill] Found URLs with regex: {urls}")
+        
         result = []
         for url in urls:
+            url = url.strip().rstrip('.,;:!?)("\'')
             if not url.startswith("http"):
-                url = "https://" + url
-            result.append(url)
+                if url.startswith("www."):
+                    url = "https://" + url
+                elif "b23.tv" in url or "youtu.be" in url:
+                    url = "https://" + url
+            
+            if url.startswith("http"):
+                result.append(url)
+        
+        print(f"[VideoLinkSkill] Processed URLs: {result}")
         return result
+
+    def _detect_platform(self, url: str) -> str:
+        url_lower = url.lower()
+        
+        if "bilibili.com" in url_lower or "b23.tv" in url_lower:
+            return "哔哩哔哩"
+        elif "youtube.com" in url_lower or "youtu.be" in url_lower:
+            return "YouTube"
+        elif "douyin.com" in url_lower or "iesdouyin.com" in url_lower:
+            return "抖音"
+        else:
+            return "未知"
+
+    def _get_video_info_from_web(self, url: str) -> Optional[Dict[str, Any]]:
+        try:
+            from .web_extractor import extract_video_info, web_extractor
+            
+            if not web_extractor._mcp_available:
+                print("[VideoLinkSkill] Web extractor not available, skipping")
+                return None
+            
+            print(f"[VideoLinkSkill] Extracting video info from web: {url}")
+            video_data = extract_video_info(url)
+            
+            if video_data.get("success"):
+                print(f"[VideoLinkSkill] Web extraction successful: {video_data.get('title')}")
+                return {
+                    "title": video_data.get("title", ""),
+                    "description": video_data.get("description", ""),
+                    "author": video_data.get("author", ""),
+                    "platform": video_data.get("platform", ""),
+                    "source": "web"
+                }
+            else:
+                print("[VideoLinkSkill] Web extraction returned success=False")
+                return None
+                
+        except ImportError as e:
+            print(f"[VideoLinkSkill] web_extractor not available: {e}")
+            return None
+        except Exception as e:
+            print(f"[VideoLinkSkill] Error getting video info from web: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
 
     def _get_video_info_from_ai(self, url: str, platform: str, ai_client, config: Dict[str, Any]) -> Dict[str, Any]:
         if ai_client is None or not ai_client.is_available():
+            print("[VideoLinkSkill] AI client not available")
             return self._get_default_video_info(url, platform)
 
         try:
+            print(f"[VideoLinkSkill] Getting video info from AI: {url}")
             prompt = VIDEO_FETCH_PROMPT.format(url=url, platform=platform)
             
             api_config = config.get("ai_api", {})
@@ -140,6 +206,7 @@ class VideoLinkSkill(BaseSkill):
             )
             
             assistant_response = response.choices[0].message.content
+            print(f"[VideoLinkSkill] AI response: {assistant_response[:200] if assistant_response else 'None'}...")
             
             json_match = re.search(r'\{[\s\S]*\}', assistant_response)
             if json_match:
@@ -149,7 +216,8 @@ class VideoLinkSkill(BaseSkill):
                         "title": parsed.get("title", f"{platform}视频"),
                         "description": parsed.get("description", f"来自{platform}的视频: {url}"),
                         "author": parsed.get("author", ""),
-                        "category": parsed.get("category", "视频")
+                        "category": parsed.get("category", "视频"),
+                        "source": "ai"
                     }
                 except json.JSONDecodeError:
                     pass
@@ -161,22 +229,42 @@ class VideoLinkSkill(BaseSkill):
             return self._get_default_video_info(url, platform)
 
     def _get_default_video_info(self, url: str, platform: str) -> Dict[str, Any]:
+        print(f"[VideoLinkSkill] Using default video info for: {url}")
         video_info = self.video_fetcher.fetch_video_info(url)
         
         return {
             "title": video_info.title if video_info else f"{platform}视频",
             "description": video_info.description if video_info else f"来自{platform}的视频链接: {url}",
             "author": video_info.author if video_info else "",
-            "category": "视频"
+            "category": "视频",
+            "source": "default"
         }
 
+    def _merge_video_info(self, info1: Optional[Dict], info2: Dict) -> Dict:
+        if not info1:
+            return info2
+        
+        result = info2.copy()
+        
+        if info1.get("title") and len(info1["title"]) > len(result.get("title", "")):
+            result["title"] = info1["title"]
+        
+        if info1.get("description") and len(info1["description"]) > len(result.get("description", "")):
+            result["description"] = info1["description"]
+        
+        if info1.get("author") and not result.get("author"):
+            result["author"] = info1["author"]
+        
+        return result
+
     def execute(self, message: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
+        print(f"[VideoLinkSkill] execute called with message: {message}")
         context = context or {}
         urls = self._extract_urls(message)
         
         if not urls:
             return {
-                "message": "未检测到视频链接，请提供有效的视频链接。",
+                "message": "未检测到视频链接，请提供有效的视频链接。支持的平台：哔哩哔哩、YouTube、抖音。",
                 "data": {"success": False}
             }
 
@@ -186,12 +274,26 @@ class VideoLinkSkill(BaseSkill):
         config = context.get("config", {})
         
         for url in urls:
-            platform, video_id = detect_video_platform(url)
+            print(f"[VideoLinkSkill] Processing URL: {url}")
+            platform = self._detect_platform(url)
+            print(f"[VideoLinkSkill] Detected platform: {platform}")
             
             if platform == "未知":
+                print(f"[VideoLinkSkill] Unknown platform for URL: {url}")
                 continue
             
-            video_data = self._get_video_info_from_ai(url, platform, ai_client, config)
+            video_data = self._get_default_video_info(url, platform)
+            print(f"[VideoLinkSkill] Default info: title={video_data.get('title')}")
+            
+            web_info = self._get_video_info_from_web(url)
+            if web_info:
+                video_data = self._merge_video_info(web_info, video_data)
+                print(f"[VideoLinkSkill] After web merge: title={video_data.get('title')}")
+            
+            if video_data.get("source") != "web" or not video_data.get("title") or len(video_data.get("title", "")) < 5:
+                ai_info = self._get_video_info_from_ai(url, platform, ai_client, config)
+                video_data = self._merge_video_info(ai_info, video_data)
+                print(f"[VideoLinkSkill] After AI merge: title={video_data.get('title')}")
             
             title = video_data.get("title", f"{platform}视频")
             description = video_data.get("description", f"来自{platform}的视频链接: {url}")
@@ -199,10 +301,12 @@ class VideoLinkSkill(BaseSkill):
             category = video_data.get("category", "视频")
             
             tags = ["视频", "稍后观看", platform]
-            if category:
+            if category and category != "视频":
                 tags.append(category)
             if author:
                 tags.append(author)
+            
+            print(f"[VideoLinkSkill] Final video data: title={title}, author={author}")
             
             if storage:
                 video_item = VideoItem(
@@ -221,12 +325,12 @@ class VideoLinkSkill(BaseSkill):
                     watch_progress=0
                 )
                 storage.save_item(video_item, ItemType.VIDEO)
+                print(f"[VideoLinkSkill] Video saved to storage")
             
             saved_videos.append({
                 "title": title,
                 "url": url,
                 "platform": platform,
-                "video_id": video_id,
                 "description": description,
                 "author": author,
                 "category": category
