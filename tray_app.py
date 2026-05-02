@@ -47,8 +47,9 @@ class SystemTrayApp:
         self.reminder_manager = ReminderManager(self.config, self.storage)
         self.interactive_assistant = InteractiveAssistant(self.config, self.storage, self.ai_client)
         
-        self.hotkey_listener: Optional[GlobalHotKeys] = None
+        self.hotkey_listener = None
         self.hotkey_cooldown = False
+        self.pressed_keys = set()
 
         self.reminder_manager.add_callback(self._on_reminder)
 
@@ -166,88 +167,83 @@ class SystemTrayApp:
             self.root.quit()
         sys.exit(0)
 
-    def _on_hotkey_activate(self):
+    def _trigger_hotkey(self):
         if self.hotkey_cooldown:
             return
 
         self.hotkey_cooldown = True
-        print("触发快捷键: Z+X+C")
+        print("[热键] 触发快捷键: Ctrl+Alt+Z")
         
         if self.root:
             self.root.after(0, self._toggle_window)
         
         def reset_cooldown():
             import time
-            time.sleep(0.5)
+            time.sleep(0.3)
             self.hotkey_cooldown = False
         
         thread = threading.Thread(target=reset_cooldown, daemon=True)
         thread.start()
 
     def _setup_hotkey_listener(self):
-        if GlobalHotKeys is None:
-            print("警告: pynput未安装，全局热键功能不可用")
-            return
-
-        try:
-            self.hotkey_listener = GlobalHotKeys({
-                '<ctrl>+<alt>+z': self._on_hotkey_activate,
-            })
-            self.hotkey_listener.start()
-            print("全局热键监听已启动 (快捷键: Ctrl+Alt+Z)")
-            print("注意: 原计划的 Z+X+C 组合键可能与输入法冲突，已改为 Ctrl+Alt+Z")
-        except Exception as e:
-            print(f"启动全局热键监听失败: {e}")
-            print("尝试使用备用方案...")
-            self._setup_hotkey_listener_fallback()
-
-    def _setup_hotkey_listener_fallback(self):
         if keyboard is None:
-            print("警告: pynput未安装，全局热键功能不可用")
+            print("[警告] pynput未安装，全局热键功能不可用")
+            print("[提示] 请运行: pip install pynput")
             return
 
-        self.pressed_keys = set()
-
-        def on_press(key):
-            try:
-                if hasattr(key, 'char') and key.char:
-                    char = key.char.lower()
-                    if char in ['z', 'x', 'c']:
-                        self.pressed_keys.add(char)
-                elif hasattr(key, 'vk'):
-                    pass
-            except:
-                pass
-
-            self._check_hotkey_fallback()
-
-        def on_release(key):
-            try:
-                if hasattr(key, 'char') and key.char:
-                    char = key.char.lower()
-                    if char in ['z', 'x', 'c']:
-                        self.pressed_keys.discard(char)
-            except:
-                pass
-
         try:
+            self.pressed_keys = set()
+            
+            def on_press(key):
+                try:
+                    if key == Key.ctrl_l or key == Key.ctrl_r:
+                        self.pressed_keys.add('ctrl')
+                    elif key == Key.alt_l or key == Key.alt_r:
+                        self.pressed_keys.add('alt')
+                    elif hasattr(key, 'char') and key.char:
+                        char = key.char.lower()
+                        if char == 'z':
+                            self.pressed_keys.add('z')
+                except:
+                    pass
+
+                self._check_hotkey()
+
+            def on_release(key):
+                try:
+                    if key == Key.ctrl_l or key == Key.ctrl_r:
+                        self.pressed_keys.discard('ctrl')
+                    elif key == Key.alt_l or key == Key.alt_r:
+                        self.pressed_keys.discard('alt')
+                    elif hasattr(key, 'char') and key.char:
+                        char = key.char.lower()
+                        if char == 'z':
+                            self.pressed_keys.discard('z')
+                except:
+                    pass
+
             self.hotkey_listener = keyboard.Listener(
                 on_press=on_press,
                 on_release=on_release
             )
             self.hotkey_listener.start()
-            print("备用全局热键监听已启动 (快捷键: Z+X+C)")
-            print("提示: 请确保同时按下 Z, X, C 三个键")
+            
+            print("[热键] 全局热键监听已启动")
+            print("[热键] 快捷键: Ctrl + Alt + Z (显示/隐藏窗口)")
+            print("[热键] 提示: 如果热键无响应，请检查是否被其他软件占用")
+            
         except Exception as e:
-            print(f"启动备用全局热键监听失败: {e}")
+            print(f"[错误] 启动全局热键监听失败: {e}")
+            import traceback
+            traceback.print_exc()
 
-    def _check_hotkey_fallback(self):
+    def _check_hotkey(self):
         if self.hotkey_cooldown:
             return
 
-        required_keys = {'z', 'x', 'c'}
+        required_keys = {'ctrl', 'alt', 'z'}
         if required_keys.issubset(self.pressed_keys):
-            self._on_hotkey_activate()
+            self._trigger_hotkey()
 
     def _run_tray(self):
         if self.tray_icon:
