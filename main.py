@@ -20,6 +20,8 @@ from modules import (
     AIClient,
     ReminderManager,
     InteractiveAssistant,
+    SkillManager,
+    SkillResult,
     ItemType,
     ItemStatus,
     ScheduleItem,
@@ -41,11 +43,13 @@ class AIAssistantApp:
         self.ai_client = AIClient(self.config, self.storage)
         self.reminder_manager = ReminderManager(self.config, self.storage)
         self.interactive_assistant = InteractiveAssistant(self.config, self.storage, self.ai_client)
+        self.skill_manager = SkillManager(self.storage)
         
         self.is_thinking = False
         self.thinking_animation_id = None
         self.thinking_dot_count = 0
         self.thinking_message_pos = None
+        self.selected_skill_id: Optional[str] = None
 
         self.reminder_manager.add_callback(self._on_reminder)
         self.reminder_manager.start()
@@ -78,6 +82,7 @@ class AIAssistantApp:
         self._create_tasks_tab()
         self._create_inspirations_tab()
         self._create_videos_tab()
+        self._create_skills_tab()
         self._create_settings_tab()
 
         self.status_bar = ttk.Label(
@@ -93,7 +98,15 @@ class AIAssistantApp:
         self.notebook.add(chat_frame, text="💬 对话助手")
 
         chat_frame.columnconfigure(0, weight=1)
-        chat_frame.rowconfigure(0, weight=1)
+        chat_frame.rowconfigure(1, weight=1)
+
+        skills_toolbar = ttk.LabelFrame(chat_frame, text="常用技能", padding="5")
+        skills_toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+
+        self.skill_buttons_frame = ttk.Frame(skills_toolbar)
+        self.skill_buttons_frame.pack(fill=tk.X, padx=5, pady=5)
+
+        self._refresh_skill_buttons()
 
         self.chat_history = scrolledtext.ScrolledText(
             chat_frame,
@@ -101,17 +114,26 @@ class AIAssistantApp:
             font=("微软雅黑", 10),
             state=tk.DISABLED
         )
-        self.chat_history.grid(row=0, column=0, columnspan=2, sticky="nsew", pady=(0, 10))
+        self.chat_history.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(0, 10))
 
         self.chat_history.tag_configure("user", foreground="#1e88e5", font=("微软雅黑", 10, "bold"))
         self.chat_history.tag_configure("assistant", foreground="#43a047", font=("微软雅黑", 10, "bold"))
         self.chat_history.tag_configure("system", foreground="#f57c00", font=("微软雅黑", 10, "italic"))
         self.chat_history.tag_configure("timestamp", foreground="#9e9e9e", font=("微软雅黑", 8))
+        self.chat_history.tag_configure("skill_tag", background="#e3f2fd", foreground="#1565c0", font=("微软雅黑", 8))
 
         input_frame = ttk.Frame(chat_frame)
-        input_frame.grid(row=1, column=0, sticky="nsew", padx=(0, 5))
+        input_frame.grid(row=2, column=0, sticky="nsew", padx=(0, 5))
         input_frame.columnconfigure(0, weight=1)
         input_frame.rowconfigure(0, weight=1)
+
+        self.selected_skill_label = ttk.Label(
+            input_frame,
+            text="",
+            font=("微软雅黑", 8),
+            foreground="#1565c0"
+        )
+        self.selected_skill_label.grid(row=0, column=0, sticky=tk.W, pady=(0, 2))
 
         self.chat_input = scrolledtext.ScrolledText(
             input_frame,
@@ -119,17 +141,17 @@ class AIAssistantApp:
             wrap=tk.WORD,
             height=3
         )
-        self.chat_input.grid(row=0, column=0, sticky="nsew")
+        self.chat_input.grid(row=1, column=0, sticky="nsew")
         self.chat_input.bind("<Return>", self._on_input_return)
         self.chat_input.bind("<Shift-Return>", self._on_input_shift_return)
 
         input_hint = ttk.Label(
             input_frame,
-            text="提示: Enter发送, Shift+Enter换行",
+            text="提示: Enter发送, Shift+Enter换行 | 可点击上方技能按钮快速选择",
             font=("微软雅黑", 8),
             foreground="gray"
         )
-        input_hint.grid(row=1, column=0, sticky=tk.W, pady=(2, 0))
+        input_hint.grid(row=2, column=0, sticky=tk.W, pady=(2, 0))
 
         send_button = ttk.Button(
             chat_frame,
@@ -137,9 +159,65 @@ class AIAssistantApp:
             command=self._send_message,
             width=10
         )
-        send_button.grid(row=1, column=1, sticky=tk.N)
+        send_button.grid(row=2, column=1, sticky=tk.N)
 
-        self._append_message("系统", "你好！我是你的AI桌面助手。\n你可以告诉我你的日程安排、想法灵感、想看的视频或者待办任务，我会帮你记录并在合适的时候提醒你。\n\n试试说：\n- \"明天下午3点有个会议\"\n- \"我有一个想法...\"\n- \"这个视频稍后看\"\n- \"帮我添加一个任务...\"", "system")
+        self._append_message("系统", "你好！我是你的AI桌面助手。\n你可以告诉我你的日程安排、想法灵感、想看的视频或者待办任务，我会帮你记录并在合适的时候提醒你。\n\n试试说：\n- \"明天下午3点有个会议\"\n- \"我有一个想法...\"\n- \"这个视频稍后看\"\n- \"帮我添加一个任务...\"\n\n也可以点击上方的技能按钮来使用特定功能！", "system")
+
+    def _refresh_skill_buttons(self):
+        for widget in self.skill_buttons_frame.winfo_children():
+            widget.destroy()
+
+        skills = self.skill_manager.get_most_used_skills(5)
+        if not skills:
+            skills = self.skill_manager.get_all_skills()
+            skills = [s for s in skills if s.get("is_enabled", False)]
+
+        if not skills:
+            no_skill_label = ttk.Label(
+                self.skill_buttons_frame,
+                text="暂无可用技能",
+                font=("微软雅黑", 9),
+                foreground="gray"
+            )
+            no_skill_label.pack(side=tk.LEFT, padx=10)
+            return
+
+        ttk.Button(
+            self.skill_buttons_frame,
+            text="🔄 自动检测",
+            command=lambda: self._select_skill(None),
+            width=12
+        ).pack(side=tk.LEFT, padx=3)
+
+        for skill in skills:
+            skill_id = skill.get("skill_id", "")
+            skill_name = skill.get("name", "未知技能")
+            usage_count = skill.get("usage_count", 0)
+            
+            btn_text = f"{skill_name}"
+            if usage_count > 0:
+                btn_text += f" ({usage_count})"
+
+            def make_skill_callback(sid=skill_id, sname=skill_name):
+                return lambda: self._select_skill(sid, sname)
+
+            btn = ttk.Button(
+                self.skill_buttons_frame,
+                text=btn_text,
+                command=make_skill_callback(),
+                width=12
+            )
+            btn.pack(side=tk.LEFT, padx=3)
+
+    def _select_skill(self, skill_id: Optional[str], skill_name: str = ""):
+        if skill_id is None:
+            self.selected_skill_id = None
+            self.selected_skill_label.config(text="")
+            self.status_bar.config(text="已切换到自动检测模式")
+        else:
+            self.selected_skill_id = skill_id
+            self.selected_skill_label.config(text=f"当前技能: {skill_name} (点击其他技能或自动检测切换)")
+            self.status_bar.config(text=f"已选择技能: {skill_name}")
 
     def _start_thinking_animation(self):
         self.is_thinking = True
@@ -220,6 +298,11 @@ class AIAssistantApp:
         self.chat_input.delete("1.0", tk.END)
         self._append_message("你", message, "user")
 
+        skill_result = self._try_execute_skill(message)
+        if skill_result is not None:
+            self._refresh_skill_buttons()
+            return
+
         if self.ai_client.is_available():
             self.status_bar.config(text="正在处理中...")
             self._start_thinking_animation()
@@ -259,6 +342,83 @@ class AIAssistantApp:
                 self._stop_thinking_animation()
                 self._append_message("系统", f"❌ 处理出错: {str(e)}", "system")
                 self.status_bar.config(text="处理出错")
+
+    def _try_execute_skill(self, message: str) -> Optional[SkillResult]:
+        skill_context = {
+            "storage": self.storage,
+            "ai_client": self.ai_client,
+            "config": self.config
+        }
+
+        if self.selected_skill_id:
+            self.status_bar.config(text=f"正在执行技能...")
+            self._start_thinking_animation()
+
+            def execute_selected_skill():
+                try:
+                    result = self.skill_manager.execute_skill(
+                        self.selected_skill_id, 
+                        message, 
+                        skill_context
+                    )
+                    def update_ui():
+                        self._stop_thinking_animation()
+                        if result.success:
+                            self._append_message("助手", result.message, "assistant")
+                            self.status_bar.config(text="技能执行成功 | 数据已保存到本地")
+                            self._refresh_items(ItemType.VIDEO)
+                        else:
+                            self._append_message("系统", f"⚠️ 技能执行失败: {result.message}", "system")
+                            self.status_bar.config(text="技能执行失败")
+                    self.root.after(0, update_ui)
+                    return result
+                except Exception as e:
+                    def update_ui_error():
+                        self._stop_thinking_animation()
+                        self._append_message("系统", f"❌ 技能执行出错: {str(e)}", "system")
+                        self.status_bar.config(text="技能执行出错")
+                    self.root.after(0, update_ui_error)
+                    return SkillResult(False, str(e))
+
+            thread = threading.Thread(target=execute_selected_skill, daemon=True)
+            thread.start()
+            return SkillResult(True, "技能执行中...")
+
+        matching_skill = self.skill_manager.find_matching_skill(message)
+        if matching_skill:
+            self.status_bar.config(text=f"检测到匹配技能: {matching_skill.name}...")
+            self._start_thinking_animation()
+
+            def execute_matching_skill():
+                try:
+                    result = self.skill_manager.execute_skill(
+                        matching_skill.skill_id, 
+                        message, 
+                        skill_context
+                    )
+                    def update_ui():
+                        self._stop_thinking_animation()
+                        if result.success:
+                            self._append_message("助手", f"[自动使用技能: {matching_skill.name}]\n\n{result.message}", "assistant")
+                            self.status_bar.config(text="技能执行成功 | 数据已保存到本地")
+                            self._refresh_items(ItemType.VIDEO)
+                            self._refresh_skill_buttons()
+                        else:
+                            self._append_message("系统", f"⚠️ 技能执行失败: {result.message}", "system")
+                            self.status_bar.config(text="技能执行失败")
+                    self.root.after(0, update_ui)
+                except Exception as e:
+                    def update_ui_error():
+                        self._stop_thinking_animation()
+                        self._append_message("系统", f"❌ 技能执行出错: {str(e)}", "system")
+                        self.status_bar.config(text="技能执行出错")
+                    self.root.after(0, update_ui_error)
+
+            thread = threading.Thread(target=execute_matching_skill, daemon=True)
+            thread.start()
+            return SkillResult(True, "技能执行中...")
+
+        return None
 
     def _on_input_return(self, event):
         if event.state & 0x0001:
@@ -810,6 +970,180 @@ class AIAssistantApp:
 
         ttk.Button(button_frame, text="🗑️ 删除", command=delete_item).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="关闭", command=dialog.destroy).pack(side=tk.RIGHT, padx=5)
+
+    def _create_skills_tab(self):
+        skills_frame = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(skills_frame, text="🔧 技能管理")
+
+        skills_frame.columnconfigure(0, weight=1)
+        skills_frame.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(skills_frame)
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        ttk.Button(toolbar, text="🔄 刷新技能", command=self._refresh_skills_list).pack(side=tk.LEFT, padx=5)
+        ttk.Button(toolbar, text="ℹ️ 关于技能", command=self._show_skills_help).pack(side=tk.LEFT, padx=5)
+
+        columns = ("name", "description", "status", "usage_count", "last_used")
+        self.skills_tree = ttk.Treeview(skills_frame, columns=columns, show="headings", height=15)
+
+        self.skills_tree.heading("name", text="技能名称")
+        self.skills_tree.heading("description", text="描述")
+        self.skills_tree.heading("status", text="状态")
+        self.skills_tree.heading("usage_count", text="使用次数")
+        self.skills_tree.heading("last_used", text="最后使用")
+
+        self.skills_tree.column("name", width=150)
+        self.skills_tree.column("description", width=350)
+        self.skills_tree.column("status", width=80)
+        self.skills_tree.column("usage_count", width=80)
+        self.skills_tree.column("last_used", width=150)
+
+        self.skills_tree.grid(row=1, column=0, sticky="nsew")
+
+        scrollbar = ttk.Scrollbar(skills_frame, orient=tk.VERTICAL, command=self.skills_tree.yview)
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        self.skills_tree.configure(yscrollcommand=scrollbar.set)
+
+        self.skills_tree.bind("<Double-1>", self._on_skill_double_click)
+
+        self._refresh_skills_list()
+
+    def _refresh_skills_list(self):
+        for item in self.skills_tree.get_children():
+            self.skills_tree.delete(item)
+
+        skills = self.skill_manager.get_all_skills()
+        skills_data = self.storage.get_all_skills()
+
+        skill_data_map = {s.get("id"): s for s in skills_data}
+
+        for skill in skills:
+            skill_id = skill.get("skill_id", "")
+            skill_data = skill_data_map.get(skill_id, {})
+
+            status_text = "✅ 启用" if skill.get("is_enabled", False) else "❌ 禁用"
+            usage_count = skill_data.get("usage_count", 0)
+            last_used = skill_data.get("last_used_at", "")
+            
+            if last_used:
+                try:
+                    from datetime import datetime
+                    dt = datetime.fromisoformat(last_used)
+                    last_used = dt.strftime("%Y-%m-%d %H:%M")
+                except:
+                    pass
+
+            self.skills_tree.insert("", tk.END, iid=skill_id, values=(
+                skill.get("name", "未知技能"),
+                skill.get("description", "")[:50],
+                status_text,
+                usage_count,
+                last_used or "从未使用"
+            ))
+
+    def _on_skill_double_click(self, event):
+        selected = self.skills_tree.selection()
+        if not selected:
+            return
+
+        skill_id = selected[0]
+        self._show_skill_actions_dialog(skill_id)
+
+    def _show_skill_actions_dialog(self, skill_id: str):
+        skill = self.skill_manager.get_skill(skill_id)
+        skill_data = self.storage.get_skill_by_id(skill_id)
+        
+        if not skill and not skill_data:
+            return
+
+        skill_name = skill.name if skill else skill_data.get("title", "未知技能")
+        skill_description = skill.description if skill else skill_data.get("description", "")
+        is_enabled = skill.is_enabled if skill else skill_data.get("is_enabled", True)
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"技能管理: {skill_name}")
+        dialog.geometry("500x400")
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        info_frame = ttk.LabelFrame(dialog, text="技能信息", padding="10")
+        info_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+
+        ttk.Label(info_frame, text=f"名称: {skill_name}", font=("微软雅黑", 11, "bold")).pack(anchor=tk.W, pady=5)
+        ttk.Label(info_frame, text=f"状态: {'✅ 已启用' if is_enabled else '❌ 已禁用'}", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=5)
+
+        if skill_description:
+            ttk.Label(info_frame, text="描述:", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=(10, 5))
+            desc_text = scrolledtext.ScrolledText(info_frame, font=("微软雅黑", 10), width=50, height=5)
+            desc_text.insert(tk.END, skill_description)
+            desc_text.configure(state=tk.DISABLED)
+            desc_text.pack(anchor=tk.W)
+
+        if skill_data:
+            usage_count = skill_data.get("usage_count", 0)
+            ttk.Label(info_frame, text=f"使用次数: {usage_count}", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=5)
+
+        button_frame = ttk.Frame(dialog)
+        button_frame.pack(fill=tk.X, padx=20, pady=(0, 20))
+
+        def toggle_skill():
+            new_status = self.skill_manager.toggle_skill(skill_id)
+            if new_status is not None:
+                self._refresh_skills_list()
+                dialog.destroy()
+                self.status_bar.config(text=f"技能已{'启用' if new_status else '禁用'}: {skill_name}")
+
+        def reset_usage():
+            if messagebox.askyesno("确认", "确定要重置使用次数吗？"):
+                skills = self.storage.get_all_skills()
+                for s in skills:
+                    if s.get("id") == skill_id:
+                        s["usage_count"] = 0
+                        s["last_used_at"] = None
+                        s["updated_at"] = datetime.now().isoformat()
+                        self.storage._write_json("skills.json", skills)
+                        break
+                self._refresh_skills_list()
+                dialog.destroy()
+                self.status_bar.config(text=f"使用次数已重置: {skill_name}")
+
+        if skill:
+            status_btn_text = "❌ 禁用技能" if is_enabled else "✅ 启用技能"
+            ttk.Button(button_frame, text=status_btn_text, command=toggle_skill).pack(side=tk.LEFT, padx=5)
+        
+        ttk.Button(button_frame, text="🔄 重置次数", command=reset_usage).pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="关闭", command=dialog.destroy).pack(side=tk.RIGHT, padx=5)
+
+    def _show_skills_help(self):
+        help_text = """
+🔧 技能系统说明
+
+技能是AI桌面助手的扩展功能模块，可以自动识别用户输入并执行特定操作。
+
+📌 内置技能:
+  • 视频链接处理 - 自动识别哔哩哔哩、YouTube、抖音等视频链接，
+    并将视频信息保存到「稍后观看」列表中。
+
+🎯 如何使用技能:
+  1. 自动模式: 发送消息时，系统会自动检测是否有匹配的技能，
+     如果有则自动执行。
+  
+  2. 手动选择: 点击对话页面上方的「常用技能」按钮，
+     选择特定技能后发送消息，将强制使用该技能处理。
+
+⚙️ 技能管理:
+  • 双击技能列表项可以查看详情并启用/禁用技能
+  • 禁用的技能不会被自动触发
+  • 使用次数统计可以帮助你了解哪些技能最常用
+
+💡 提示:
+  视频链接处理技能支持以下平台:
+  • 哔哩哔哩 (bilibili.com, b23.tv)
+  • YouTube (youtube.com, youtu.be)
+  • 抖音 (douyin.com)
+"""
+        messagebox.showinfo("技能系统帮助", help_text)
 
     def _create_settings_tab(self):
         settings_frame = ttk.Frame(self.notebook, padding="10")

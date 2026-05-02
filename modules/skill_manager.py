@@ -1,0 +1,361 @@
+import os
+import importlib.util
+import re
+from typing import Dict, List, Optional, Any, Callable
+from datetime import datetime
+
+from .storage import (
+    StorageManager,
+    SkillItem,
+    ItemType,
+    ItemStatus,
+    VideoItem
+)
+from .video_fetcher import VideoFetcher, VideoInfo, detect_video_platform
+
+
+class BaseSkill:
+    def __init__(self, skill_id: str, name: str, description: str):
+        self.skill_id = skill_id
+        self.name = name
+        self.description = description
+        self.trigger_keywords: List[str] = []
+        self.is_enabled = True
+
+    def can_handle(self, message: str) -> bool:
+        if not self.trigger_keywords:
+            return False
+        message_lower = message.lower()
+        for keyword in self.trigger_keywords:
+            if keyword.lower() in message_lower:
+                return True
+        return False
+
+    def execute(self, message: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
+        raise NotImplementedError("Skill must implement execute method")
+
+    def get_info(self) -> Dict[str, Any]:
+        return {
+            "skill_id": self.skill_id,
+            "name": self.name,
+            "description": self.description,
+            "trigger_keywords": self.trigger_keywords,
+            "is_enabled": self.is_enabled
+        }
+
+
+class SkillResult:
+    def __init__(self, success: bool, message: str = "", data: Dict[str, Any] = None):
+        self.success = success
+        self.message = message
+        self.data = data or {}
+        self.timestamp = datetime.now().isoformat()
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "success": self.success,
+            "message": self.message,
+            "data": self.data,
+            "timestamp": self.timestamp
+        }
+
+
+class VideoLinkSkill(BaseSkill):
+    def __init__(self, skill_id: str, name: str, description: str):
+        super().__init__(skill_id, name, description)
+        self.trigger_keywords = [
+            "视频", "看视频", "稍后看", "保存视频", "bilibili", "b站", 
+            "youtube", "油管", "抖音", "douyin", "http", "https", "www"
+        ]
+        self.video_fetcher = VideoFetcher()
+        self._url_pattern = re.compile(
+            r'https?://[^\s<>\"\'\\]+|www\.[^\s<>\"\'\\]+',
+            re.IGNORECASE
+        )
+
+    def can_handle(self, message: str) -> bool:
+        urls = self._extract_urls(message)
+        if not urls:
+            return False
+        
+        for url in urls:
+            platform, _ = detect_video_platform(url)
+            if platform != "未知":
+                return True
+        
+        return False
+
+    def _extract_urls(self, message: str) -> List[str]:
+        urls = self._url_pattern.findall(message)
+        result = []
+        for url in urls:
+            if not url.startswith("http"):
+                url = "https://" + url
+            result.append(url)
+        return result
+
+    def execute(self, message: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
+        context = context or {}
+        urls = self._extract_urls(message)
+        
+        if not urls:
+            return {
+                "message": "未检测到视频链接，请提供有效的视频链接。",
+                "data": {"success": False}
+            }
+
+        saved_videos = []
+        storage = context.get("storage")
+        
+        for url in urls:
+            platform, video_id = detect_video_platform(url)
+            
+            if platform == "未知":
+                continue
+            
+            video_info = self.video_fetcher.fetch_video_info(url)
+            
+            title = video_info.title if video_info else f"{platform}视频"
+            description = video_info.description if video_info else f"来自{platform}的视频链接: {url}"
+            
+            if storage:
+                video_item = VideoItem(
+                    id="",
+                    type=ItemType.VIDEO.value,
+                    title=title,
+                    description=description,
+                    created_at="",
+                    updated_at="",
+                    status=ItemStatus.PENDING.value,
+                    tags=["视频", "稍后观看", platform],
+                    priority=3,
+                    url=url,
+                    platform=platform,
+                    watched=False,
+                    watch_progress=0
+                )
+                storage.save_item(video_item, ItemType.VIDEO)
+            
+            saved_videos.append({
+                "title": title,
+                "url": url,
+                "platform": platform,
+                "video_id": video_id,
+                "description": description
+            })
+
+        if not saved_videos:
+            return {
+                "message": "未识别到支持的视频平台链接。目前支持：哔哩哔哩、YouTube、抖音。",
+                "data": {"success": False}
+            }
+
+        videos_list = "\n".join([f"- {v['platform']}: {v['title']}" for v in saved_videos])
+        
+        return {
+            "message": f"已成功将以下视频添加到稍后观看列表：\n\n{videos_list}\n\n你可以在「🎬 稍后观看」页面查看和管理这些视频。",
+            "data": {
+                "success": True,
+                "videos": saved_videos,
+                "count": len(saved_videos)
+            }
+        }
+
+
+class SkillManager:
+    def __init__(self, storage: StorageManager, skills_dir: str = None):
+        self.storage = storage
+        self.skills_dir = skills_dir or os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "skills"
+        )
+        self._registered_skills: Dict[str, BaseSkill] = {}
+        self._ensure_skills_dir()
+        self._load_builtin_skills()
+        self._load_skills_from_storage()
+
+    def _ensure_skills_dir(self):
+        if not os.path.exists(self.skills_dir):
+            os.makedirs(self.skills_dir)
+
+    def _load_builtin_skills(self):
+        existing_skills = self.storage.get_all_skills()
+        skill_ids = [s.get("id") for s in existing_skills]
+        
+        if "video_link" not in skill_ids:
+            video_skill = VideoLinkSkill(
+                "video_link",
+                "视频链接处理",
+                "自动识别视频链接并添加到稍后观看列表。支持哔哩哔哩、YouTube、抖音等平台。"
+            )
+            self._registered_skills["video_link"] = video_skill
+            
+            skill_item = SkillItem(
+                id="video_link",
+                type=ItemType.SKILL.value,
+                title="视频链接处理",
+                description="自动识别视频链接并添加到稍后观看列表。支持哔哩哔哩、YouTube、抖音等平台。",
+                created_at="",
+                updated_at="",
+                status=ItemStatus.PENDING.value,
+                tags=["skill", "builtin", "video"],
+                priority=3,
+                file_path="",
+                version="1.0.0",
+                author="System",
+                is_enabled=True,
+                usage_count=0,
+                trigger_keywords=video_skill.trigger_keywords,
+                skill_type="builtin"
+            )
+            self.storage.save_skill(skill_item)
+        else:
+            for skill_data in existing_skills:
+                if skill_data.get("id") == "video_link" and skill_data.get("is_enabled", True):
+                    video_skill = VideoLinkSkill(
+                        "video_link",
+                        skill_data.get("title", "视频链接处理"),
+                        skill_data.get("description", "")
+                    )
+                    video_skill.is_enabled = skill_data.get("is_enabled", True)
+                    video_skill.trigger_keywords = skill_data.get("trigger_keywords", [])
+                    self._registered_skills["video_link"] = video_skill
+
+    def _load_skills_from_storage(self):
+        skills_data = self.storage.get_all_skills()
+        for skill_data in skills_data:
+            if skill_data.get("is_enabled", True):
+                self._register_skill_from_data(skill_data)
+
+    def _register_skill_from_data(self, skill_data: Dict[str, Any]):
+        skill_id = skill_data.get("id", "")
+        name = skill_data.get("title", "Unknown Skill")
+        description = skill_data.get("description", "")
+        file_path = skill_data.get("file_path", "")
+        trigger_keywords = skill_data.get("trigger_keywords", [])
+
+        if file_path and os.path.exists(file_path):
+            skill = self._load_skill_from_file(skill_id, name, description, file_path)
+            if skill:
+                skill.trigger_keywords = trigger_keywords
+                self._registered_skills[skill_id] = skill
+        else:
+            pass
+
+    def _load_skill_from_file(self, skill_id: str, name: str, description: str, file_path: str) -> Optional[BaseSkill]:
+        try:
+            spec = importlib.util.spec_from_file_location(f"skill_{skill_id}", file_path)
+            if spec is None:
+                return None
+            
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+
+            for attr_name in dir(module):
+                attr = getattr(module, attr_name)
+                if isinstance(attr, type) and issubclass(attr, BaseSkill) and attr != BaseSkill:
+                    skill_instance = attr(skill_id, name, description)
+                    return skill_instance
+
+            return None
+        except Exception as e:
+            print(f"[SkillManager] Error loading skill from {file_path}: {e}")
+            return None
+
+    def register_skill(self, skill: BaseSkill) -> bool:
+        if skill.skill_id in self._registered_skills:
+            return False
+        
+        self._registered_skills[skill.skill_id] = skill
+        
+        skill_item = SkillItem(
+            id=skill.skill_id,
+            type=ItemType.SKILL.value,
+            title=skill.name,
+            description=skill.description,
+            created_at="",
+            updated_at="",
+            status=ItemStatus.PENDING.value,
+            tags=["skill"],
+            priority=3,
+            file_path="",
+            version="1.0.0",
+            author="System",
+            is_enabled=skill.is_enabled,
+            usage_count=0,
+            trigger_keywords=skill.trigger_keywords,
+            skill_type="builtin"
+        )
+        self.storage.save_skill(skill_item)
+        
+        return True
+
+    def get_skill(self, skill_id: str) -> Optional[BaseSkill]:
+        return self._registered_skills.get(skill_id)
+
+    def get_all_skills(self) -> List[Dict[str, Any]]:
+        skills_info = []
+        for skill_id, skill in self._registered_skills.items():
+            info = skill.get_info()
+            skill_data = self.storage.get_skill_by_id(skill_id)
+            if skill_data:
+                info["usage_count"] = skill_data.get("usage_count", 0)
+                info["last_used_at"] = skill_data.get("last_used_at")
+                info["created_at"] = skill_data.get("created_at")
+            skills_info.append(info)
+        return skills_info
+
+    def find_matching_skill(self, message: str) -> Optional[BaseSkill]:
+        for skill_id, skill in self._registered_skills.items():
+            if skill.is_enabled and skill.can_handle(message):
+                return skill
+        return None
+
+    def execute_skill(self, skill_id: str, message: str, context: Dict[str, Any] = None) -> SkillResult:
+        skill = self._registered_skills.get(skill_id)
+        if not skill:
+            return SkillResult(False, f"Skill not found: {skill_id}")
+        
+        if not skill.is_enabled:
+            return SkillResult(False, f"Skill is disabled: {skill_id}")
+
+        try:
+            result = skill.execute(message, context or {})
+            self.storage.update_skill_usage(skill_id)
+            return SkillResult(True, result.get("message", ""), result.get("data", {}))
+        except Exception as e:
+            return SkillResult(False, f"Skill execution error: {str(e)}")
+
+    def execute_matching_skill(self, message: str, context: Dict[str, Any] = None) -> Optional[SkillResult]:
+        skill = self.find_matching_skill(message)
+        if skill:
+            return self.execute_skill(skill.skill_id, message, context)
+        return None
+
+    def toggle_skill(self, skill_id: str) -> Optional[bool]:
+        skill = self._registered_skills.get(skill_id)
+        if skill:
+            skill.is_enabled = not skill.is_enabled
+            self.storage.toggle_skill(skill_id)
+            return skill.is_enabled
+        return None
+
+    def remove_skill(self, skill_id: str) -> bool:
+        if skill_id in self._registered_skills:
+            del self._registered_skills[skill_id]
+            self.storage.delete_skill(skill_id)
+            return True
+        return False
+
+    def get_most_used_skills(self, limit: int = 5) -> List[Dict[str, Any]]:
+        skills_data = self.storage.get_most_used_skills(limit)
+        result = []
+        for skill_data in skills_data:
+            skill_id = skill_data.get("id", "")
+            skill = self._registered_skills.get(skill_id)
+            if skill:
+                info = skill.get_info()
+                info["usage_count"] = skill_data.get("usage_count", 0)
+                info["last_used_at"] = skill_data.get("last_used_at")
+                result.append(info)
+        return result
