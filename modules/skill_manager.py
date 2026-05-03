@@ -154,10 +154,6 @@ class VideoLinkSkill(BaseSkill):
         try:
             from .web_extractor import extract_video_info, web_extractor
             
-            if not web_extractor._mcp_available:
-                print("[VideoLinkSkill] Web extractor not available, skipping")
-                return None
-            
             print(f"[VideoLinkSkill] Extracting video info from web: {url}")
             video_data = extract_video_info(url)
             
@@ -171,7 +167,17 @@ class VideoLinkSkill(BaseSkill):
                     "source": "web"
                 }
             else:
-                print("[VideoLinkSkill] Web extraction returned success=False")
+                print("[VideoLinkSkill] Web extraction returned success=False, but checking for usable data...")
+                title = video_data.get("title", "")
+                if title and len(title) > 3:
+                    print(f"[VideoLinkSkill] Using partial data with title: {title}")
+                    return {
+                        "title": title,
+                        "description": video_data.get("description", ""),
+                        "author": video_data.get("author", ""),
+                        "platform": video_data.get("platform", ""),
+                        "source": "web"
+                    }
                 return None
                 
         except ImportError as e:
@@ -560,90 +566,165 @@ class ScheduleSkill(BaseSkill):
         msg_lower = message.lower()
         scheduled_time = None
 
-        today = datetime.now()
+        now = datetime.now()
+        current_year = now.year
         
         time_patterns = [
             (r'明天\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "tomorrow"),
-            (r'明天\s*(\d{1,2})\s*点', "tomorrow"),
+            (r'明天\s*(\d{1,2})\s*点', "tomorrow_hour"),
             (r'明天\s*上午\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "tomorrow_morning"),
-            (r'明天\s*上午\s*(\d{1,2})\s*点', "tomorrow_morning"),
+            (r'明天\s*上午\s*(\d{1,2})\s*点', "tomorrow_morning_hour"),
             (r'明天\s*下午\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "tomorrow_afternoon"),
-            (r'明天\s*下午\s*(\d{1,2})\s*点', "tomorrow_afternoon"),
-            (r'(\d{1,2})\s*月\s*(\d{1,2})\s*日?\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "specific_date"),
-            (r'(\d{1,2})\s*月\s*(\d{1,2})\s*日?\s*(\d{1,2})\s*点', "specific_date"),
+            (r'明天\s*下午\s*(\d{1,2})\s*点', "tomorrow_afternoon_hour"),
+            (r'后天\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "day_after"),
+            (r'后天\s*(\d{1,2})\s*点', "day_after_hour"),
+            (r'(\d{1,2})月\s*(\d{1,2})日?\s*(\d{1,2})[点:：]\s*(\d{1,2})', "date"),
+            (r'(\d{1,2})月\s*(\d{1,2})日?\s*(\d{1,2})点', "date_hour"),
+            (r'今天\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "today"),
+            (r'今天\s*(\d{1,2})\s*点', "today_hour"),
+            (r'下午\s*(\d{1,2})[点:：]?\s*(\d{1,2})?', "afternoon"),
+            (r'上午\s*(\d{1,2})[点:：]?\s*(\d{1,2})?', "morning"),
             (r'(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{1,2})', "iso_full"),
             (r'(\d{4})-(\d{1,2})-(\d{1,2})', "iso_date"),
         ]
 
-        tomorrow = today + timedelta(days=1)
-        
         for pattern, pattern_type in time_patterns:
             match = re.search(pattern, message)
             if match:
-                if pattern_type == "tomorrow":
-                    hour = int(match.group(1))
-                    minute = int(match.group(2)) if match.lastindex >= 2 else 0
-                    scheduled_time = tomorrow.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
-                    break
-                elif pattern_type == "tomorrow_morning":
-                    hour = int(match.group(1))
-                    minute = int(match.group(2)) if match.lastindex >= 2 else 0
-                    if hour > 12:
-                        hour = hour
-                    scheduled_time = tomorrow.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
-                    break
-                elif pattern_type == "tomorrow_afternoon":
-                    hour = int(match.group(1))
-                    minute = int(match.group(2)) if match.lastindex >= 2 else 0
+                print(f"[ScheduleSkill] Matched pattern: {pattern_type}")
+                try:
+                    if pattern_type == "tomorrow":
+                        hour = int(match.group(1))
+                        minute = int(match.group(2))
+                        dt = now.replace(hour=hour, minute=minute, second=0)
+                        dt += timedelta(days=1)
+                        scheduled_time = dt.isoformat()
+                        break
+                    elif pattern_type == "tomorrow_hour":
+                        hour = int(match.group(1))
+                        dt = now.replace(hour=hour, minute=0, second=0)
+                        dt += timedelta(days=1)
+                        scheduled_time = dt.isoformat()
+                        break
+                    elif pattern_type == "tomorrow_morning":
+                        hour = int(match.group(1))
+                        minute = int(match.group(2))
+                        if hour > 12:
+                            hour = hour
+                        dt = now.replace(hour=hour, minute=minute, second=0)
+                        dt += timedelta(days=1)
+                        scheduled_time = dt.isoformat()
+                        break
+                    elif pattern_type == "tomorrow_morning_hour":
+                        hour = int(match.group(1))
+                        if hour > 12:
+                            hour = hour
+                        dt = now.replace(hour=hour, minute=0, second=0)
+                        dt += timedelta(days=1)
+                        scheduled_time = dt.isoformat()
+                        break
+                    elif pattern_type == "tomorrow_afternoon":
+                        hour = int(match.group(1))
+                        minute = int(match.group(2))
+                        if hour < 12:
+                            hour += 12
+                        dt = now.replace(hour=hour, minute=minute, second=0)
+                        dt += timedelta(days=1)
+                        scheduled_time = dt.isoformat()
+                        break
+                    elif pattern_type == "tomorrow_afternoon_hour":
+                        hour = int(match.group(1))
+                        if hour < 12:
+                            hour += 12
+                        dt = now.replace(hour=hour, minute=0, second=0)
+                        dt += timedelta(days=1)
+                        scheduled_time = dt.isoformat()
+                        break
+                    elif pattern_type == "day_after":
+                        hour = int(match.group(1))
+                        minute = int(match.group(2))
+                        dt = now.replace(hour=hour, minute=minute, second=0)
+                        dt += timedelta(days=2)
+                        scheduled_time = dt.isoformat()
+                        break
+                    elif pattern_type == "day_after_hour":
+                        hour = int(match.group(1))
+                        dt = now.replace(hour=hour, minute=0, second=0)
+                        dt += timedelta(days=2)
+                        scheduled_time = dt.isoformat()
+                        break
+                    elif pattern_type == "date":
+                        month = int(match.group(1))
+                        day = int(match.group(2))
+                        hour = int(match.group(3))
+                        minute = int(match.group(4))
+                        scheduled_time = datetime(current_year, month, day, hour, minute).isoformat()
+                        break
+                    elif pattern_type == "date_hour":
+                        month = int(match.group(1))
+                        day = int(match.group(2))
+                        hour = int(match.group(3))
+                        scheduled_time = datetime(current_year, month, day, hour, 0).isoformat()
+                        break
+                    elif pattern_type == "today":
+                        hour = int(match.group(1))
+                        minute = int(match.group(2))
+                        scheduled_time = now.replace(hour=hour, minute=minute, second=0).isoformat()
+                        break
+                    elif pattern_type == "today_hour":
+                        hour = int(match.group(1))
+                        scheduled_time = now.replace(hour=hour, minute=0, second=0).isoformat()
+                        break
+                    elif pattern_type == "afternoon":
+                        hour = int(match.group(1))
+                        minute = int(match.group(2)) if match.lastindex >= 2 and match.group(2) else 0
+                        if hour < 12:
+                            hour += 12
+                        scheduled_time = now.replace(hour=hour, minute=minute, second=0).isoformat()
+                        break
+                    elif pattern_type == "morning":
+                        hour = int(match.group(1))
+                        minute = int(match.group(2)) if match.lastindex >= 2 and match.group(2) else 0
+                        if hour >= 12:
+                            hour = hour - 12
+                        scheduled_time = now.replace(hour=hour, minute=minute, second=0).isoformat()
+                        break
+                    elif pattern_type == "iso_full":
+                        year = int(match.group(1))
+                        month = int(match.group(2))
+                        day = int(match.group(3))
+                        hour = int(match.group(4))
+                        minute = int(match.group(5))
+                        scheduled_time = datetime(year, month, day, hour, minute).isoformat()
+                        break
+                    elif pattern_type == "iso_date":
+                        year = int(match.group(1))
+                        month = int(match.group(2))
+                        day = int(match.group(3))
+                        scheduled_time = datetime(year, month, day, 9, 0).isoformat()
+                        break
+                except Exception as e:
+                    print(f"[ScheduleSkill] Error parsing pattern {pattern_type}: {e}")
+                    continue
+
+        if not scheduled_time:
+            simple_time_match = re.search(r'(\d{1,2})\s*[点:：]\s*(\d{0,2})', message)
+            if simple_time_match:
+                hour = int(simple_time_match.group(1))
+                minute_str = simple_time_match.group(2) if simple_time_match.lastindex >= 2 else ""
+                minute = int(minute_str) if minute_str else 0
+                
+                if '下午' in msg_lower or '晚上' in msg_lower:
                     if hour < 12:
                         hour += 12
-                    scheduled_time = tomorrow.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
-                    break
-                elif pattern_type == "specific_date":
-                    month = int(match.group(1))
-                    day = int(match.group(2))
-                    hour = int(match.group(3)) if match.lastindex >= 3 else 9
-                    minute = int(match.group(4)) if match.lastindex >= 4 else 0
-                    try:
-                        scheduled_time = datetime(today.year, month, day, hour, minute).isoformat()
-                    except:
-                        pass
-                    break
-                elif pattern_type == "iso_full":
-                    year = int(match.group(1))
-                    month = int(match.group(2))
-                    day = int(match.group(3))
-                    hour = int(match.group(4))
-                    minute = int(match.group(5))
-                    try:
-                        scheduled_time = datetime(year, month, day, hour, minute).isoformat()
-                    except:
-                        pass
-                    break
-                elif pattern_type == "iso_date":
-                    year = int(match.group(1))
-                    month = int(match.group(2))
-                    day = int(match.group(3))
-                    try:
-                        scheduled_time = datetime(year, month, day, 9, 0).isoformat()
-                    except:
-                        pass
-                    break
+                elif '上午' in msg_lower:
+                    if hour >= 12:
+                        hour = hour - 12
+                
+                scheduled_time = now.replace(hour=hour, minute=minute, second=0).isoformat()
+                print(f"[ScheduleSkill] Parsed simple time: {scheduled_time}")
 
-        simple_time_match = re.search(r'(\d{1,2})\s*[点:：]\s*(\d{1,2})', message)
-        if not scheduled_time and simple_time_match:
-            hour = int(simple_time_match.group(1))
-            minute = int(simple_time_match.group(2))
-            
-            if '下午' in msg_lower or '晚上' in msg_lower:
-                if hour < 12:
-                    hour += 12
-            elif '上午' in msg_lower:
-                if hour >= 12:
-                    hour = hour - 12
-            
-            scheduled_time = today.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
-
+        print(f"[ScheduleSkill] Final scheduled_time: {scheduled_time}")
         return {
             "scheduled_time": scheduled_time
         }
@@ -1128,14 +1209,25 @@ class VideoInfoSkill(BaseSkill):
         try:
             from .web_extractor import extract_video_info, web_extractor
             
-            if web_extractor._mcp_available:
-                print(f"[VideoInfoSkill] Trying web extraction for: {url}")
-                web_data = extract_video_info(url)
-                
-                if web_data.get("success"):
-                    print(f"[VideoInfoSkill] Web extraction successful: {web_data.get('title')}")
+            print(f"[VideoInfoSkill] Trying web extraction for: {url}")
+            web_data = extract_video_info(url)
+            
+            if web_data.get("success"):
+                print(f"[VideoInfoSkill] Web extraction successful: {web_data.get('title')}")
+                return {
+                    "title": web_data.get("title") or default_info["title"],
+                    "description": web_data.get("description") or default_info["description"],
+                    "author": web_data.get("author") or default_info["author"],
+                    "duration": "",
+                    "category": "视频"
+                }
+            else:
+                print("[VideoInfoSkill] Web extraction success=False, checking for usable data...")
+                title = web_data.get("title", "")
+                if title and len(title) > 3 and title != default_info["title"]:
+                    print(f"[VideoInfoSkill] Using partial web data with title: {title}")
                     return {
-                        "title": web_data.get("title") or default_info["title"],
+                        "title": title,
                         "description": web_data.get("description") or default_info["description"],
                         "author": web_data.get("author") or default_info["author"],
                         "duration": "",
@@ -1145,6 +1237,8 @@ class VideoInfoSkill(BaseSkill):
             pass
         except Exception as e:
             print(f"[VideoInfoSkill] Web extraction error: {e}")
+            import traceback
+            traceback.print_exc()
 
         if ai_client and ai_client.is_available():
             return self._get_info_from_ai(url, platform, ai_client, config)
