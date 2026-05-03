@@ -53,6 +53,10 @@ class AIAssistantApp:
         self.selected_skill_id: Optional[str] = None
         self.pending_image_paths: List[str] = []
         
+        self._active_conversation: Optional[Dict[str, Any]] = None
+        self._conversation_skill_id: Optional[str] = None
+        self._conversation_partial_data: Optional[Dict[str, Any]] = None
+        
         self._on_close_callback = on_close_callback
         self._floating_ball = None
 
@@ -418,6 +422,86 @@ class AIAssistantApp:
             if self.pending_image_paths:
                 self._clear_pending_images()
 
+        def is_cancel_command(msg: str) -> bool:
+            cancel_keywords = ["取消", "结束", "停止", "不弄了", "算了", "不用了", "取消吧", "结束吧"]
+            msg_lower = msg.lower().strip()
+            for kw in cancel_keywords:
+                if kw in msg_lower:
+                    return True
+            return False
+
+        def clear_conversation():
+            self._active_conversation = None
+            self._conversation_skill_id = None
+            self._conversation_partial_data = None
+            if self.selected_skill_id:
+                self._select_skill(None)
+            self.status_bar.config(text="已取消当前对话")
+
+        if self._conversation_skill_id:
+            if is_cancel_command(message):
+                clear_conversation()
+                self._append_message("系统", "已取消当前对话。", "system")
+                return SkillResult(True, "已取消对话")
+
+            skill_context["is_continuation"] = True
+            skill_context["partial_data"] = self._conversation_partial_data or {}
+            
+            current_skill_id = self._conversation_skill_id
+            current_skill = self.skill_manager.get_skill(current_skill_id)
+            skill_name = current_skill.name if current_skill else "当前技能"
+            
+            self.status_bar.config(text=f"继续{skill_name}对话...")
+            self._start_thinking_animation()
+
+            def execute_continued_skill():
+                try:
+                    result = self.skill_manager.execute_skill(
+                        current_skill_id, 
+                        message, 
+                        skill_context
+                    )
+                    def update_ui():
+                        self._stop_thinking_animation()
+                        clear_images()
+                        
+                        if result.success:
+                            self._append_message("助手", result.message, "assistant")
+                            self.status_bar.config(text="技能执行成功 | 数据已保存到本地")
+                            refresh_by_skill(current_skill_id)
+                            clear_conversation()
+                        else:
+                            needs_more = result.data.get("needs_more_info", False)
+                            missing = result.data.get("missing_fields", [])
+                            partial = result.data.get("partial_info", {})
+                            
+                            if needs_more:
+                                self._conversation_partial_data = {
+                                    **(self._conversation_partial_data or {}),
+                                    **partial,
+                                    "last_response": message
+                                }
+                                self._append_message("助手", result.message, "assistant")
+                                self.status_bar.config(text=f"继续{skill_name}对话... (输入'取消'或'结束'来取消)")
+                            else:
+                                self._append_message("系统", f"⚠️ 技能执行失败: {result.message}", "system")
+                                self.status_bar.config(text="技能执行失败")
+                                clear_conversation()
+                    self.root.after(0, update_ui)
+                    return result
+                except Exception as e:
+                    def update_ui_error():
+                        self._stop_thinking_animation()
+                        self._append_message("系统", f"❌ 技能执行出错: {str(e)}", "system")
+                        self.status_bar.config(text="技能执行出错")
+                        clear_conversation()
+                    self.root.after(0, update_ui_error)
+                    return SkillResult(False, str(e))
+
+            thread = threading.Thread(target=execute_continued_skill, daemon=True)
+            thread.start()
+            return SkillResult(True, "对话继续中...")
+
         if self.selected_skill_id:
             self.status_bar.config(text=f"正在执行技能...")
             self._start_thinking_animation()
@@ -432,13 +516,28 @@ class AIAssistantApp:
                     def update_ui():
                         self._stop_thinking_animation()
                         clear_images()
+                        
                         if result.success:
                             self._append_message("助手", result.message, "assistant")
                             self.status_bar.config(text="技能执行成功 | 数据已保存到本地")
                             refresh_by_skill(self.selected_skill_id)
                         else:
-                            self._append_message("系统", f"⚠️ 技能执行失败: {result.message}", "system")
-                            self.status_bar.config(text="技能执行失败")
+                            needs_more = result.data.get("needs_more_info", False)
+                            missing = result.data.get("missing_fields", [])
+                            partial = result.data.get("partial_info", {})
+                            
+                            if needs_more:
+                                self._conversation_skill_id = self.selected_skill_id
+                                self._conversation_partial_data = partial
+                                self._active_conversation = {
+                                    "skill_id": self.selected_skill_id,
+                                    "start_time": datetime.now().isoformat()
+                                }
+                                self._append_message("助手", result.message, "assistant")
+                                self.status_bar.config(text=f"继续对话中... (输入'取消'或'结束'来取消)")
+                            else:
+                                self._append_message("系统", f"⚠️ 技能执行失败: {result.message}", "system")
+                                self.status_bar.config(text="技能执行失败")
                     self.root.after(0, update_ui)
                     return result
                 except Exception as e:
@@ -468,14 +567,28 @@ class AIAssistantApp:
                     def update_ui():
                         self._stop_thinking_animation()
                         clear_images()
+                        
                         if result.success:
                             self._append_message("助手", f"[自动使用技能: {matching_skill.name}]\n\n{result.message}", "assistant")
                             self.status_bar.config(text="技能执行成功 | 数据已保存到本地")
                             refresh_by_skill(matching_skill.skill_id)
                             self._refresh_skill_buttons()
                         else:
-                            self._append_message("系统", f"⚠️ 技能执行失败: {result.message}", "system")
-                            self.status_bar.config(text="技能执行失败")
+                            needs_more = result.data.get("needs_more_info", False)
+                            partial = result.data.get("partial_info", {})
+                            
+                            if needs_more:
+                                self._conversation_skill_id = matching_skill.skill_id
+                                self._conversation_partial_data = partial
+                                self._active_conversation = {
+                                    "skill_id": matching_skill.skill_id,
+                                    "start_time": datetime.now().isoformat()
+                                }
+                                self._append_message("助手", f"[自动使用技能: {matching_skill.name}]\n\n{result.message}", "assistant")
+                                self.status_bar.config(text=f"继续对话中... (输入'取消'或'结束'来取消)")
+                            else:
+                                self._append_message("系统", f"⚠️ 技能执行失败: {result.message}", "system")
+                                self.status_bar.config(text="技能执行失败")
                     self.root.after(0, update_ui)
                 except Exception as e:
                     def update_ui_error():
@@ -920,8 +1033,14 @@ class AIAssistantApp:
                         created_at = dt.strftime("%Y-%m-%d %H:%M")
                     except:
                         pass
+                
+                title_display = item.get("title", "")
+                image_paths = item.get("image_paths", [])
+                if image_paths and len(image_paths) > 0:
+                    title_display = f"📷 {title_display}"
+                
                 tree.insert("", tk.END, iid=item["id"], values=(
-                    item.get("title", ""),
+                    title_display,
                     item.get("description", "")[:50],
                     item.get("category", "general"),
                     created_at

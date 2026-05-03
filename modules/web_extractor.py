@@ -68,6 +68,59 @@ class WebExtractor:
             return "抖音"
         else:
             return "未知"
+
+    def _extract_bvid_or_aid(self, url: str) -> Optional[Dict[str, str]]:
+        bv_match = re.search(r'(BV[a-zA-Z0-9]+)', url)
+        if bv_match:
+            return {"type": "bvid", "id": bv_match.group(1)}
+        
+        av_match = re.search(r'av(\d+)', url, re.IGNORECASE)
+        if av_match:
+            return {"type": "aid", "id": av_match.group(1)}
+        
+        return None
+
+    def _fetch_bilibili_api(self, video_id: Dict[str, str]) -> Optional[Dict[str, Any]]:
+        if not self._requests_available:
+            return None
+        
+        try:
+            if video_id["type"] == "bvid":
+                api_url = f"https://api.bilibili.com/x/web-interface/view?bvid={video_id['id']}"
+            else:
+                api_url = f"https://api.bilibili.com/x/web-interface/view?aid={video_id['id']}"
+            
+            print(f"[WebExtractor] Fetching Bilibili API: {api_url}")
+            
+            response = requests.get(
+                api_url,
+                headers={
+                    "User-Agent": self._user_agent,
+                    "Accept": "application/json",
+                    "Referer": "https://www.bilibili.com/"
+                },
+                timeout=10
+            )
+            response.raise_for_status()
+            
+            data = response.json()
+            print(f"[WebExtractor] Bilibili API response code: {data.get('code')}")
+            
+            if data.get("code") == 0:
+                video_data = data.get("data", {})
+                owner = video_data.get("owner", {})
+                return {
+                    "title": video_data.get("title", ""),
+                    "description": video_data.get("desc", ""),
+                    "author": owner.get("name", ""),
+                    "duration": video_data.get("duration", 0),
+                    "pic": video_data.get("pic", ""),
+                    "success": True
+                }
+        except Exception as e:
+            print(f"[WebExtractor] Bilibili API error: {e}")
+        
+        return None
     
     def _extract_from_snapshot(self, snapshot: Any, url: str) -> WebPageContent:
         title = ""
@@ -202,6 +255,26 @@ class WebExtractor:
             print("[WebExtractor] requests library not available")
             return None
         
+        platform = self._detect_platform(url)
+        print(f"[WebExtractor] Platform detected: {platform}")
+        
+        if platform == "哔哩哔哩":
+            video_id = self._extract_bvid_or_aid(url)
+            if video_id:
+                print(f"[WebExtractor] Found Bilibili video ID: {video_id}")
+                api_data = self._fetch_bilibili_api(video_id)
+                if api_data and api_data.get("success"):
+                    print(f"[WebExtractor] Bilibili API success - title: {api_data.get('title')}")
+                    return WebPageContent(
+                        url=url,
+                        title=api_data.get("title", "哔哩哔哩视频"),
+                        description=api_data.get("description", ""),
+                        author=api_data.get("author", ""),
+                        keywords=[],
+                        raw_content=json.dumps(api_data, ensure_ascii=False),
+                        platform="哔哩哔哩"
+                    )
+        
         if not self._bs4_available:
             print("[WebExtractor] beautifulsoup4 library not available")
             return None
@@ -219,7 +292,6 @@ class WebExtractor:
             response.encoding = "utf-8"
             
             soup = BeautifulSoup(response.text, "html.parser")
-            platform = self._detect_platform(url)
             
             title = ""
             description = ""
@@ -304,6 +376,23 @@ class WebExtractor:
                         if data.get("author") and isinstance(data.get("author"), dict):
                             author = data.get("author", {}).get("name", "")
                 except json.JSONDecodeError:
+                    pass
+            
+            initial_state = soup.find("script", string=re.compile(r"window.__INITIAL_STATE__"))
+            if initial_state:
+                try:
+                    match = re.search(r"window.__INITIAL_STATE__\s*=\s*({.*?});", initial_state.string, re.DOTALL)
+                    if match:
+                        state_data = json.loads(match.group(1))
+                        video_data = state_data.get("videoData", {})
+                        if video_data.get("title"):
+                            title = video_data.get("title")
+                        if video_data.get("desc"):
+                            description = video_data.get("desc")
+                        owner = video_data.get("owner", {})
+                        if owner.get("name"):
+                            author = owner.get("name")
+                except (json.JSONDecodeError, AttributeError):
                     pass
             
             author_selectors = [
