@@ -113,17 +113,21 @@ class SystemTrayApp:
     def _toggle_window(self):
         if self.root:
             if self.is_visible:
+                print("[悬浮球] 隐藏主窗口，显示悬浮球")
                 self.root.withdraw()
                 self.is_visible = False
                 if self.floating_ball:
                     self.floating_ball.show()
+                    print("[悬浮球] 悬浮球已显示")
             else:
+                print("[悬浮球] 显示主窗口，隐藏悬浮球")
                 self.root.deiconify()
                 self.is_visible = True
                 self.root.lift()
                 self.root.focus_force()
                 if self.floating_ball:
                     self.floating_ball.hide()
+                    print("[悬浮球] 悬浮球已隐藏")
 
     def _show_today_summary(self):
         summary = self.interactive_assistant._get_summary()
@@ -279,8 +283,6 @@ class SystemTrayApp:
         except:
             pass
 
-        app = AIAssistantApp(self.root)
-
         self.floating_ball = FloatingBall(
             on_click=self._toggle_window,
             size=60,
@@ -292,12 +294,14 @@ class SystemTrayApp:
         self.floating_ball.hide()
 
         def on_minimize(event=None):
+            print("[悬浮球] 主窗口关闭，显示悬浮球")
             self.root.withdraw()
             self.is_visible = False
             if self.floating_ball:
                 self.floating_ball.show()
+                print("[悬浮球] 悬浮球已显示")
 
-        self.root.protocol("WM_DELETE_WINDOW", on_minimize)
+        app = AIAssistantApp(self.root, on_close_callback=on_minimize)
 
         self.root.mainloop()
 

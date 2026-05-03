@@ -32,7 +32,7 @@ from modules import (
 
 
 class AIAssistantApp:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, on_close_callback: Optional[Callable] = None):
         self.root = root
         self.root.title("AI桌面助手")
         self.root.geometry("900x700")
@@ -50,6 +50,9 @@ class AIAssistantApp:
         self.thinking_dot_count = 0
         self.thinking_message_pos = None
         self.selected_skill_id: Optional[str] = None
+        
+        self._on_close_callback = on_close_callback
+        self._floating_ball = None
 
         self.reminder_manager.add_callback(self._on_reminder)
         self.reminder_manager.start()
@@ -57,7 +60,10 @@ class AIAssistantApp:
         self._setup_ui()
         self._start_initiative_check()
 
-        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        if self._on_close_callback:
+            self.root.protocol("WM_DELETE_WINDOW", self._on_close_callback)
+        else:
+            self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _load_config(self) -> Dict[str, Any]:
         config_path = os.path.join(os.path.dirname(__file__), "config", "config.json")
@@ -1318,6 +1324,128 @@ class AIAssistantApp:
 
         update_stats()
         ttk.Button(stats_frame, text="刷新统计", command=update_stats).pack(pady=10)
+
+        floating_ball_frame = ttk.LabelFrame(settings_frame, text="🔵 悬浮球设置", padding="10")
+        floating_ball_frame.pack(fill=tk.X, padx=10, pady=10)
+
+        ttk.Label(
+            floating_ball_frame, 
+            text="悬浮球功能：关闭主窗口时显示悬浮球，点击悬浮球可重新打开主窗口",
+            font=("微软雅黑", 9),
+            foreground="gray"
+        ).pack(anchor=tk.W, pady=5)
+
+        floating_ball_buttons_frame = ttk.Frame(floating_ball_frame)
+        floating_ball_buttons_frame.pack(fill=tk.X, pady=5)
+
+        def show_floating_ball():
+            try:
+                from modules import FloatingBall
+                if self._floating_ball is None:
+                    self._floating_ball = FloatingBall(
+                        on_click=lambda: self._toggle_floating_ball(),
+                        size=60,
+                        opacity=0.9,
+                        idle_opacity=0.3,
+                        idle_timeout=3000
+                    )
+                    self._floating_ball.create_window(self.root)
+                self._floating_ball.show()
+                self.status_bar.config(text="悬浮球已显示")
+            except Exception as e:
+                messagebox.showerror("错误", f"显示悬浮球失败: {str(e)}")
+
+        def hide_floating_ball():
+            if self._floating_ball:
+                self._floating_ball.hide()
+                self.status_bar.config(text="悬浮球已隐藏")
+
+        def test_floating_ball():
+            try:
+                from modules import FloatingBall
+                if self._floating_ball:
+                    self._floating_ball.destroy()
+                    self._floating_ball = None
+                
+                self._floating_ball = FloatingBall(
+                    on_click=lambda: self._toggle_floating_ball(),
+                    size=60,
+                    opacity=0.9,
+                    idle_opacity=0.3,
+                    idle_timeout=3000
+                )
+                self._floating_ball.create_window(self.root)
+                self._floating_ball.show()
+                
+                messagebox.showinfo(
+                    "悬浮球测试",
+                    "✅ 悬浮球已创建并显示！\n\n"
+                    "请检查屏幕右侧是否有一个蓝色圆形悬浮球。\n\n"
+                    "功能说明：\n"
+                    "• 拖动悬浮球可以移动位置\n"
+                    "• 3秒无操作后会自动变成半透明\n"
+                    "• 点击悬浮球会隐藏它并显示此提示\n\n"
+                    "点击确定后，点击悬浮球测试点击功能。"
+                )
+                self.status_bar.config(text="悬浮球测试模式已启动")
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                messagebox.showerror("错误", f"创建悬浮球失败: {str(e)}")
+
+        def destroy_floating_ball():
+            if self._floating_ball:
+                self._floating_ball.destroy()
+                self._floating_ball = None
+                self.status_bar.config(text="悬浮球已销毁")
+
+        ttk.Button(
+            floating_ball_buttons_frame, 
+            text="🔵 测试悬浮球",
+            command=test_floating_ball,
+            width=15
+        ).pack(side=tk.LEFT, padx=5)
+
+        ttk.Button(
+            floating_ball_buttons_frame, 
+            text="显示悬浮球",
+            command=show_floating_ball,
+            width=12
+        ).pack(side=tk.LEFT, padx=5)
+
+        ttk.Button(
+            floating_ball_buttons_frame, 
+            text="隐藏悬浮球",
+            command=hide_floating_ball,
+            width=12
+        ).pack(side=tk.LEFT, padx=5)
+
+        ttk.Button(
+            floating_ball_buttons_frame, 
+            text="销毁悬浮球",
+            command=destroy_floating_ball,
+            width=12
+        ).pack(side=tk.LEFT, padx=5)
+
+        ttk.Label(
+            floating_ball_frame, 
+            text="提示：正常使用时，关闭主窗口会自动显示悬浮球，点击悬浮球会重新打开主窗口",
+            font=("微软雅黑", 8),
+            foreground="gray"
+        ).pack(anchor=tk.W, pady=5)
+
+    def _toggle_floating_ball(self):
+        if self._floating_ball:
+            if self._floating_ball.is_visible():
+                self._floating_ball.hide()
+                self.root.deiconify()
+                self.root.lift()
+                self.root.focus_force()
+                self.status_bar.config(text="主窗口已显示")
+            else:
+                self._floating_ball.show()
+                self.root.withdraw()
+                self.status_bar.config(text="悬浮球已显示")
 
     def _on_reminder(self, reminder):
         def show_reminder():
