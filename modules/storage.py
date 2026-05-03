@@ -55,6 +55,7 @@ class InspirationItem(BaseItem):
     category: str = "general"
     context: str = ""
     related_items: List[str] = None
+    image_paths: List[str] = None
 
 
 @dataclass

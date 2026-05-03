@@ -3,10 +3,11 @@ import os
 import sys
 import threading
 import time
+import shutil
 import tkinter as tk
-from tkinter import ttk, messagebox, scrolledtext
+from tkinter import ttk, messagebox, scrolledtext, filedialog
 from datetime import datetime
-from typing import Dict, Any, Optional, Callable
+from typing import Dict, Any, Optional, Callable, List
 
 try:
     import customtkinter as ctk
@@ -50,6 +51,7 @@ class AIAssistantApp:
         self.thinking_dot_count = 0
         self.thinking_message_pos = None
         self.selected_skill_id: Optional[str] = None
+        self.pending_image_paths: List[str] = []
         
         self._on_close_callback = on_close_callback
         self._floating_ball = None
@@ -151,13 +153,41 @@ class AIAssistantApp:
         self.chat_input.bind("<Return>", self._on_input_return)
         self.chat_input.bind("<Shift-Return>", self._on_input_shift_return)
 
+        self.image_preview_frame = ttk.Frame(input_frame)
+        self.image_preview_frame.grid(row=2, column=0, sticky=tk.W, pady=(2, 0))
+        
+        self.attach_image_button = ttk.Button(
+            self.image_preview_frame,
+            text="📷 添加图片",
+            command=self._attach_image,
+            width=10
+        )
+        self.attach_image_button.pack(side=tk.LEFT, padx=(0, 10))
+        
+        self.selected_images_label = ttk.Label(
+            self.image_preview_frame,
+            text="",
+            font=("微软雅黑", 8),
+            foreground="green"
+        )
+        self.selected_images_label.pack(side=tk.LEFT)
+        
+        self.clear_images_button = ttk.Button(
+            self.image_preview_frame,
+            text="✕ 清除",
+            command=self._clear_pending_images,
+            width=6
+        )
+        self.clear_images_button.pack(side=tk.LEFT, padx=(10, 0))
+        self.clear_images_button.pack_forget()
+
         input_hint = ttk.Label(
             input_frame,
             text="提示: Enter发送, Shift+Enter换行 | 可点击上方技能按钮快速选择",
             font=("微软雅黑", 8),
             foreground="gray"
         )
-        input_hint.grid(row=2, column=0, sticky=tk.W, pady=(2, 0))
+        input_hint.grid(row=3, column=0, sticky=tk.W, pady=(2, 0))
 
         send_button = ttk.Button(
             chat_frame,
@@ -298,11 +328,17 @@ class AIAssistantApp:
 
     def _send_message(self):
         message = self.chat_input.get("1.0", tk.END).strip()
-        if not message:
+        if not message and not self.pending_image_paths:
             return
 
         self.chat_input.delete("1.0", tk.END)
-        self._append_message("你", message, "user")
+        
+        user_message = message
+        if self.pending_image_paths:
+            image_count = len(self.pending_image_paths)
+            user_message = message + f" [附带{image_count}张图片]"
+        
+        self._append_message("你", user_message, "user")
 
         skill_result = self._try_execute_skill(message)
         if skill_result is not None:
@@ -350,11 +386,37 @@ class AIAssistantApp:
                 self.status_bar.config(text="处理出错")
 
     def _try_execute_skill(self, message: str) -> Optional[SkillResult]:
+        saved_image_paths = []
+        if self.pending_image_paths:
+            saved_image_paths = self._save_images_to_data_dir(self.pending_image_paths)
+        
         skill_context = {
             "storage": self.storage,
             "ai_client": self.ai_client,
-            "config": self.config
+            "config": self.config,
+            "image_paths": saved_image_paths
         }
+
+        def get_item_type_for_skill(skill_id: str) -> Optional[ItemType]:
+            type_map = {
+                "schedule": ItemType.SCHEDULE,
+                "inspiration": ItemType.INSPIRATION,
+                "video_link": ItemType.VIDEO,
+                "video_info": ItemType.VIDEO
+            }
+            return type_map.get(skill_id)
+
+        def refresh_by_skill(skill_id: str):
+            item_type = get_item_type_for_skill(skill_id)
+            if item_type:
+                if item_type == ItemType.SCHEDULE:
+                    self._refresh_schedules()
+                else:
+                    self._refresh_items(item_type)
+
+        def clear_images():
+            if self.pending_image_paths:
+                self._clear_pending_images()
 
         if self.selected_skill_id:
             self.status_bar.config(text=f"正在执行技能...")
@@ -369,10 +431,11 @@ class AIAssistantApp:
                     )
                     def update_ui():
                         self._stop_thinking_animation()
+                        clear_images()
                         if result.success:
                             self._append_message("助手", result.message, "assistant")
                             self.status_bar.config(text="技能执行成功 | 数据已保存到本地")
-                            self._refresh_items(ItemType.VIDEO)
+                            refresh_by_skill(self.selected_skill_id)
                         else:
                             self._append_message("系统", f"⚠️ 技能执行失败: {result.message}", "system")
                             self.status_bar.config(text="技能执行失败")
@@ -404,10 +467,11 @@ class AIAssistantApp:
                     )
                     def update_ui():
                         self._stop_thinking_animation()
+                        clear_images()
                         if result.success:
                             self._append_message("助手", f"[自动使用技能: {matching_skill.name}]\n\n{result.message}", "assistant")
                             self.status_bar.config(text="技能执行成功 | 数据已保存到本地")
-                            self._refresh_items(ItemType.VIDEO)
+                            refresh_by_skill(matching_skill.skill_id)
                             self._refresh_skill_buttons()
                         else:
                             self._append_message("系统", f"⚠️ 技能执行失败: {result.message}", "system")
@@ -446,6 +510,69 @@ class AIAssistantApp:
 
         self.chat_history.see(tk.END)
         self.chat_history.configure(state=tk.DISABLED)
+
+    def _attach_image(self):
+        filetypes = [
+            ("图片文件", "*.png *.jpg *.jpeg *.gif *.bmp *.webp"),
+            ("所有文件", "*.*")
+        ]
+        
+        filenames = filedialog.askopenfilenames(
+            title="选择图片",
+            filetypes=filetypes
+        )
+        
+        if filenames:
+            for filename in filenames:
+                if filename not in self.pending_image_paths:
+                    self.pending_image_paths.append(filename)
+            
+            self._update_image_preview()
+            self.status_bar.config(text=f"已选择 {len(self.pending_image_paths)} 张图片")
+
+    def _update_image_preview(self):
+        if self.pending_image_paths:
+            image_names = [os.path.basename(p) for p in self.pending_image_paths]
+            preview_text = f"已选图片: {', '.join(image_names[:3])}"
+            if len(image_names) > 3:
+                preview_text += f" 等共{len(image_names)}张"
+            self.selected_images_label.config(text=preview_text)
+            self.clear_images_button.pack(side=tk.LEFT, padx=(10, 0))
+        else:
+            self.selected_images_label.config(text="")
+            self.clear_images_button.pack_forget()
+
+    def _clear_pending_images(self):
+        self.pending_image_paths = []
+        self._update_image_preview()
+        self.status_bar.config(text="已清除选择的图片")
+
+    def _save_images_to_data_dir(self, image_paths: List[str]) -> List[str]:
+        data_dir = self.config.get("storage", {}).get("data_dir", "./data")
+        images_dir = os.path.join(data_dir, "inspiration_images")
+        
+        if not os.path.exists(images_dir):
+            os.makedirs(images_dir)
+        
+        saved_paths = []
+        for src_path in image_paths:
+            if not os.path.exists(src_path):
+                continue
+            
+            filename = os.path.basename(src_path)
+            name, ext = os.path.splitext(filename)
+            timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
+            new_filename = f"{name}_{timestamp}{ext}"
+            dest_path = os.path.join(images_dir, new_filename)
+            
+            try:
+                shutil.copy2(src_path, dest_path)
+                saved_paths.append(dest_path)
+                print(f"[Image] Saved image to: {dest_path}")
+            except Exception as e:
+                print(f"[Image] Error saving image: {e}")
+        
+        return saved_paths
 
     def _create_schedule_tab(self):
         schedule_frame = ttk.Frame(self.notebook, padding="10")
@@ -948,6 +1075,15 @@ class AIAssistantApp:
 
         if item.get("url"):
             ttk.Label(info_frame, text=f"链接: {item.get('url', '')}", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=5)
+
+        if item_type == ItemType.INSPIRATION and item.get("image_paths"):
+            image_paths = item.get("image_paths", [])
+            if image_paths:
+                ttk.Label(info_frame, text=f"📷 附带图片: {len(image_paths)}张", font=("微软雅黑", 10)).pack(anchor=tk.W, pady=5)
+                
+                for i, img_path in enumerate(image_paths, 1):
+                    img_name = os.path.basename(img_path)
+                    ttk.Label(info_frame, text=f"   {i}. {img_name}", font=("微软雅黑", 9), foreground="gray").pack(anchor=tk.W)
 
         button_frame = ttk.Frame(dialog)
         button_frame.pack(fill=tk.X, padx=20, pady=(0, 20))
