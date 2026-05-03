@@ -32,7 +32,8 @@ from modules import (
     ReminderManager,
     InteractiveAssistant,
     ItemType,
-    ItemStatus
+    ItemStatus,
+    FloatingBall
 )
 
 
@@ -41,6 +42,7 @@ class SystemTrayApp:
         self.root: Optional[tk.Tk] = None
         self.tray_icon: Optional[pystray.Icon] = None
         self.is_visible = True
+        self.floating_ball: Optional[FloatingBall] = None
         self.config = self._load_config()
         self.storage = StorageManager(self.config.get("storage", {}).get("data_dir", "./data"))
         self.ai_client = AIClient(self.config, self.storage)
@@ -113,11 +115,15 @@ class SystemTrayApp:
             if self.is_visible:
                 self.root.withdraw()
                 self.is_visible = False
+                if self.floating_ball:
+                    self.floating_ball.show()
             else:
                 self.root.deiconify()
                 self.is_visible = True
                 self.root.lift()
                 self.root.focus_force()
+                if self.floating_ball:
+                    self.floating_ball.hide()
 
     def _show_today_summary(self):
         summary = self.interactive_assistant._get_summary()
@@ -161,6 +167,8 @@ class SystemTrayApp:
 
     def _quit_app(self):
         self.reminder_manager.stop()
+        if self.floating_ball:
+            self.floating_ball.destroy()
         if self.tray_icon:
             self.tray_icon.stop()
         if self.root:
@@ -273,9 +281,21 @@ class SystemTrayApp:
 
         app = AIAssistantApp(self.root)
 
+        self.floating_ball = FloatingBall(
+            on_click=self._toggle_window,
+            size=60,
+            opacity=0.9,
+            idle_opacity=0.3,
+            idle_timeout=3000
+        )
+        self.floating_ball.create_window(self.root)
+        self.floating_ball.hide()
+
         def on_minimize(event=None):
             self.root.withdraw()
             self.is_visible = False
+            if self.floating_ball:
+                self.floating_ball.show()
 
         self.root.protocol("WM_DELETE_WINDOW", on_minimize)
 

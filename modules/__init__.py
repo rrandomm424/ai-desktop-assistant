@@ -22,6 +22,14 @@ from .web_extractor import (
     extract_video_info,
     set_mcp_runner
 )
+from .floating_ball import FloatingBall
+from .web_search import (
+    WebSearchManager,
+    SearchResult,
+    web_search_manager,
+    should_enable_search,
+    get_search_options
+)
 
 __all__ = [
     "StorageManager",
@@ -51,5 +59,11 @@ __all__ = [
     "web_extractor",
     "get_web_content",
     "extract_video_info",
-    "set_mcp_runner"
+    "set_mcp_runner",
+    "FloatingBall",
+    "WebSearchManager",
+    "SearchResult",
+    "web_search_manager",
+    "should_enable_search",
+    "get_search_options"
 ]
