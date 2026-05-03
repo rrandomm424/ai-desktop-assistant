@@ -402,9 +402,85 @@ class ScheduleSkill(BaseSkill):
         storage = context.get("storage")
         ai_client = context.get("ai_client")
         config = context.get("config", {})
+        is_continuation = context.get("is_continuation", False)
+        partial_data = context.get("partial_data", {})
 
         today_date = datetime.now().strftime("%Y-%m-%d")
         current_time = datetime.now().strftime("%H:%M:%S")
+
+        if is_continuation and partial_data:
+            previous_title = partial_data.get("title", "")
+            previous_description = partial_data.get("description", "")
+            
+            print(f"[ScheduleSkill] Continuation: prev_title={previous_title}, prev_desc={previous_description}")
+            
+            time_parsed = self._parse_time_from_message(message, today_date)
+            if time_parsed.get("scheduled_time"):
+                title = previous_title or "未命名日程"
+                if not title or len(title.strip()) == 0:
+                    title = "未命名日程"
+                
+                description = previous_description or ""
+                scheduled_time = time_parsed.get("scheduled_time")
+                
+                if storage:
+                    schedule_item = ScheduleItem(
+                        id="",
+                        type=ItemType.SCHEDULE.value,
+                        title=title,
+                        description=description,
+                        created_at="",
+                        updated_at="",
+                        status=ItemStatus.PENDING.value,
+                        tags=["日程"],
+                        priority=3,
+                        scheduled_time=scheduled_time,
+                        reminder_time=scheduled_time,
+                        is_recurring=False,
+                        reminder_sent=False
+                    )
+                    storage.save_item(schedule_item, ItemType.SCHEDULE)
+                    print(f"[ScheduleSkill] Schedule saved (from continuation): {title}")
+
+                time_display = ""
+                if scheduled_time:
+                    try:
+                        dt = datetime.fromisoformat(scheduled_time)
+                        time_display = dt.strftime("%Y-%m-%d %H:%M")
+                    except:
+                        time_display = scheduled_time
+
+                result_message = f"已成功添加日程：\n\n📌 标题: {title}"
+                if description:
+                    result_message += f"\n📝 描述: {description}"
+                if time_display:
+                    result_message += f"\n⏰ 时间: {time_display}"
+                result_message += "\n\n你可以在「📅 日程安排」页面查看和管理这个日程。"
+
+                return {
+                    "message": result_message,
+                    "data": {
+                        "success": True,
+                        "schedule": {
+                            "title": title,
+                            "description": description,
+                            "scheduled_time": scheduled_time
+                        }
+                    }
+                }
+            else:
+                return {
+                    "message": "我没能理解你说的时间，请用更清晰的方式告诉我，比如：\n- \"明天下午3点\"\n- \"下周一上午10点\"\n- \"3月15日 14:30\"\n\n或者输入'取消'来取消当前操作。",
+                    "data": {
+                        "success": False,
+                        "needs_more_info": True,
+                        "missing_fields": ["时间"],
+                        "partial_info": {
+                            "title": previous_title,
+                            "description": previous_description
+                        }
+                    }
+                }
 
         if ai_client and ai_client.is_available():
             parsed_info = self._parse_with_ai(message, ai_client, config, today_date, current_time)
@@ -476,6 +552,100 @@ class ScheduleSkill(BaseSkill):
                     "scheduled_time": scheduled_time
                 }
             }
+        }
+
+    def _parse_time_from_message(self, message: str, today_date: str) -> Dict[str, Any]:
+        print(f"[ScheduleSkill] Parsing time from message: {message}")
+        
+        msg_lower = message.lower()
+        scheduled_time = None
+
+        today = datetime.now()
+        
+        time_patterns = [
+            (r'明天\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "tomorrow"),
+            (r'明天\s*(\d{1,2})\s*点', "tomorrow"),
+            (r'明天\s*上午\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "tomorrow_morning"),
+            (r'明天\s*上午\s*(\d{1,2})\s*点', "tomorrow_morning"),
+            (r'明天\s*下午\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "tomorrow_afternoon"),
+            (r'明天\s*下午\s*(\d{1,2})\s*点', "tomorrow_afternoon"),
+            (r'(\d{1,2})\s*月\s*(\d{1,2})\s*日?\s*(\d{1,2})\s*[点:：]\s*(\d{1,2})', "specific_date"),
+            (r'(\d{1,2})\s*月\s*(\d{1,2})\s*日?\s*(\d{1,2})\s*点', "specific_date"),
+            (r'(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{1,2})', "iso_full"),
+            (r'(\d{4})-(\d{1,2})-(\d{1,2})', "iso_date"),
+        ]
+
+        tomorrow = today + timedelta(days=1)
+        
+        for pattern, pattern_type in time_patterns:
+            match = re.search(pattern, message)
+            if match:
+                if pattern_type == "tomorrow":
+                    hour = int(match.group(1))
+                    minute = int(match.group(2)) if match.lastindex >= 2 else 0
+                    scheduled_time = tomorrow.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
+                    break
+                elif pattern_type == "tomorrow_morning":
+                    hour = int(match.group(1))
+                    minute = int(match.group(2)) if match.lastindex >= 2 else 0
+                    if hour > 12:
+                        hour = hour
+                    scheduled_time = tomorrow.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
+                    break
+                elif pattern_type == "tomorrow_afternoon":
+                    hour = int(match.group(1))
+                    minute = int(match.group(2)) if match.lastindex >= 2 else 0
+                    if hour < 12:
+                        hour += 12
+                    scheduled_time = tomorrow.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
+                    break
+                elif pattern_type == "specific_date":
+                    month = int(match.group(1))
+                    day = int(match.group(2))
+                    hour = int(match.group(3)) if match.lastindex >= 3 else 9
+                    minute = int(match.group(4)) if match.lastindex >= 4 else 0
+                    try:
+                        scheduled_time = datetime(today.year, month, day, hour, minute).isoformat()
+                    except:
+                        pass
+                    break
+                elif pattern_type == "iso_full":
+                    year = int(match.group(1))
+                    month = int(match.group(2))
+                    day = int(match.group(3))
+                    hour = int(match.group(4))
+                    minute = int(match.group(5))
+                    try:
+                        scheduled_time = datetime(year, month, day, hour, minute).isoformat()
+                    except:
+                        pass
+                    break
+                elif pattern_type == "iso_date":
+                    year = int(match.group(1))
+                    month = int(match.group(2))
+                    day = int(match.group(3))
+                    try:
+                        scheduled_time = datetime(year, month, day, 9, 0).isoformat()
+                    except:
+                        pass
+                    break
+
+        simple_time_match = re.search(r'(\d{1,2})\s*[点:：]\s*(\d{1,2})', message)
+        if not scheduled_time and simple_time_match:
+            hour = int(simple_time_match.group(1))
+            minute = int(simple_time_match.group(2))
+            
+            if '下午' in msg_lower or '晚上' in msg_lower:
+                if hour < 12:
+                    hour += 12
+            elif '上午' in msg_lower:
+                if hour >= 12:
+                    hour = hour - 12
+            
+            scheduled_time = today.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
+
+        return {
+            "scheduled_time": scheduled_time
         }
 
     def _parse_with_ai(self, message: str, ai_client, config: Dict, today_date: str, current_time: str) -> Dict[str, Any]:
