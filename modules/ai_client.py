@@ -18,6 +18,7 @@ from .storage import (
     ItemType,
     ItemStatus
 )
+from .web_search import should_enable_search, get_search_options
 
 
 SYSTEM_PROMPT = """你是一个智能桌面助手，帮助用户管理日程、灵感、视频和任务。
@@ -157,12 +158,22 @@ class AIClient:
             model = api_config.get("model", "gpt-3.5-turbo")
             print(f"[DEBUG] 模型: {model}")
 
-            response = self.client.chat.completions.create(
-                model=model,
-                messages=messages,
-                temperature=0.7,
-                max_tokens=1000
-            )
+            api_kwargs = {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.7,
+                "max_tokens": 1000
+            }
+
+            enable_search = should_enable_search(user_message)
+            if enable_search:
+                search_options = get_search_options()
+                api_kwargs["extra_body"] = {
+                    "enable_search": True
+                }
+                print(f"[WebSearch] 已启用联网搜索: {user_message[:50]}...")
+
+            response = self.client.chat.completions.create(**api_kwargs)
 
             print("[DEBUG] API调用成功")
             assistant_response = response.choices[0].message.content
